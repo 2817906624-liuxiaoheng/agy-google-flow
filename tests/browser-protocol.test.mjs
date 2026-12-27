@@ -35,6 +35,8 @@ import {
 import { FlowJobRunner } from "../server/job-runner.mjs";
 import {
   DRAWER_ASSET_POLL_TIMEOUT_MS,
+  DRAWER_MAX_REFRESHES,
+  DRAWER_REFRESH_AFTER_MS,
   PROMPT_CHIP_SELECTOR,
   UPLOAD_RPC_WAIT_TIMEOUT_MS,
   bindPickedAssetToPrompt,
@@ -1631,6 +1633,9 @@ test("snapshotDrawerAssetItems extracts img src, ignores empty-attr pageHref, an
   const resolvedRelativeUrl = "https://flow.google.com/fx/api/media/99999999-8888-4777-8666-555555555555.jpg";
 
   const makeEl = ({
+    tagName = "",
+    textContent = "",
+    href = "",
     inlineBg = "",
     computedBg = "none",
     img = null,
@@ -1638,6 +1643,9 @@ test("snapshotDrawerAssetItems extracts img src, ignores empty-attr pageHref, an
     classes = [],
     attrs = {},
   } = {}) => ({
+    tagName,
+    textContent,
+    href,
     style: { backgroundImage: inlineBg },
     _computedBg: computedBg,
     classList: { contains: (c) => classes.includes(c) },
@@ -1682,6 +1690,15 @@ test("snapshotDrawerAssetItems extracts img src, ignores empty-attr pageHref, an
         }),
       ],
     }),
+    // Card 6: unloaded placeholder with duplicate tags, illegal chars, and sensitive text/href that must never leak
+    makeEl({
+      children: [
+        makeEl({ tagName: "DIV", textContent: "Bearer super_secret_token_999" }),
+        makeEl({ tagName: "DIV", href: "https://private.example/?token=leak_me" }),
+        makeEl({ tagName: "MAT-SPINNER" }),
+        makeEl({ tagName: "svg!@#" }),
+      ],
+    }),
   ];
 
   const fakePage = {
@@ -1707,7 +1724,7 @@ test("snapshotDrawerAssetItems extracts img src, ignores empty-attr pageHref, an
   };
 
   const items = await snapshotDrawerAssetItems(fakePage);
-  assert.equal(items.length, 6);
+  assert.equal(items.length, 7);
   assert.equal(items[0].src, imgUrl);
   assert.equal(items[0].isActive, true);
   assert.deepEqual(items[0].mediaIds, ["11111111-2222-4333-8444-555555555555"]);
@@ -1721,10 +1738,261 @@ test("snapshotDrawerAssetItems extracts img src, ignores empty-attr pageHref, an
 
   assert.equal(items[3].src, "", "currentSrc === pageHref and computed url(pageHref) must stay empty placeholder");
   assert.equal(items[3].normalizedKey, "");
+  assert.equal(items[3].domSummary, "img", "Unloaded card must expose safe tag-only domSummary");
+  assert.equal(items[0].domSummary, "", "Loaded card must have empty domSummary");
 
   assert.equal(items[4].src, resolvedRelativeUrl, "Relative img src must be absolutized against pageHref");
   assert.deepEqual(items[4].mediaIds, ["99999999-8888-4777-8666-555555555555"]);
 
   assert.equal(items[5].src, resolvedRelativeUrl, "Relative background-image url() must be absolutized against pageHref");
   assert.deepEqual(items[5].mediaIds, ["99999999-8888-4777-8666-555555555555"]);
+
+  assert.equal(items[6].src, "");
+  assert.equal(
+    items[6].domSummary,
+    "divx2+mat-spinner+svg",
+    "Must aggregate repeated tagNames as tagxN, strip illegal chars, and leak zero text/href"
+  );
+  assert.equal(items[6].domSummary.includes("secret"), false);
+  assert.equal(items[6].domSummary.includes("leak_me"), false);
+});
+
+test("pollUploadedAssetCandidate triggers drawer refresh after refreshAfterMs to hydrate stuck 2K placeholders and respects maxRefreshes", async () => {
+  assert.equal(DRAWER_REFRESH_AFTER_MS, 5000);
+  assert.equal(DRAWER_MAX_REFRESHES, 2);
+
+  const hist1 = {
+    index: 1,
+    isActive: true,
+    src: "https://lh3.googleusercontent.com/hist-1?sig=1",
+    normalizedKey: "https://lh3.googleusercontent.com/hist-1",
+    mediaIds: ["11111111-1111-4111-8111-111111111111"],
+  };
+  const hist2 = {
+    index: 2,
+    isActive: false,
+    src: "https://lh3.googleusercontent.com/hist-2?sig=2",
+    normalizedKey: "https://lh3.googleusercontent.com/hist-2",
+    mediaIds: ["22222222-2222-4222-8222-222222222222"],
+  };
+  const beforeAssetKeys = new Set([hist1.normalizedKey, hist2.normalizedKey]);
+  const beforeActiveKeys = new Set([hist1.normalizedKey]);
+  const newMediaId = "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee";
+  const hydratedCard = {
+    index: 0,
+    isActive: false,
+    src: `https://lh3.googleusercontent.com/hydrated-2k-${newMediaId}?sig=9`,
+    normalizedKey: `https://lh3.googleusercontent.com/hydrated-2k-${newMediaId}`,
+    mediaIds: [newMediaId],
+    domSummary: "",
+  };
+
+  // 1. Unloaded placeholder stays stuck for 5s -> refreshDrawerFn fires once -> card hydrates -> matched by upload_rpc/new_drawer_item
+  for (const useRpcId of [false, true]) {
+    let virtualNow = 500000;
+    let hydrated = false;
+    const refreshCalls = [];
+
+    const res = await pollUploadedAssetCandidate({
+      nowFn: () => virtualNow,
+      waitFn: async (ms) => {
+        virtualNow += ms;
+      },
+      timeoutMs: 25000,
+      pollIntervalMs: 1000,
+      refreshAfterMs: 5000,
+      maxRefreshes: 2,
+      beforeAssetKeys,
+      beforeActiveKeys,
+      beforeFirstKey: hist1.normalizedKey,
+      beforeDrawerCount: 2,
+      beforeUnloadedCount: 0,
+      hasPreUploadSnapshot: true,
+      uploadSucceeded: true,
+      uploadedMediaIds: useRpcId ? new Set([newMediaId]) : new Set(),
+      refreshDrawerFn: async (ctx) => {
+        refreshCalls.push({ at: virtualNow, ...ctx });
+        virtualNow += 500;
+        hydrated = true;
+      },
+      snapshotDrawer: async () =>
+        hydrated
+          ? [hydratedCard, hist1, hist2]
+          : [
+              {
+                index: 0,
+                isActive: false,
+                src: "",
+                normalizedKey: "",
+                mediaIds: [],
+                domSummary: "img+mat-spinner",
+              },
+              hist1,
+              hist2,
+            ],
+    });
+
+    assert.equal(res.refreshCount, 1, "Must trigger exactly one drawer refresh once 5s elapsed");
+    assert.equal(refreshCalls.length, 1);
+    assert.equal(refreshCalls[0].at - 500000, 5000);
+    assert.deepEqual(refreshCalls[0].unloadedIndices, [0]);
+    assert.equal(res.picked?.index, 0);
+    assert.equal(res.picked?.matchReason, useRpcId ? "upload_rpc" : "new_drawer_item");
+    assert.equal(res.picked?.normalizedKey, hydratedCard.normalizedKey);
+  }
+
+  // 2. Placeholder stays unloaded even after maxRefreshes=2 -> strictly returns null & records safe unloadedDom summary
+  {
+    let virtualNow = 600000;
+    let refreshCalls = 0;
+    const res = await pollUploadedAssetCandidate({
+      nowFn: () => virtualNow,
+      waitFn: async (ms) => {
+        virtualNow += ms;
+      },
+      timeoutMs: 20000,
+      pollIntervalMs: 1000,
+      refreshAfterMs: 5000,
+      maxRefreshes: 2,
+      beforeAssetKeys,
+      beforeActiveKeys,
+      beforeFirstKey: hist1.normalizedKey,
+      beforeDrawerCount: 2,
+      beforeUnloadedCount: 0,
+      hasPreUploadSnapshot: true,
+      uploadSucceeded: true,
+      refreshDrawerFn: async () => {
+        refreshCalls += 1;
+        virtualNow += 500;
+      },
+      snapshotDrawer: async () => [
+        {
+          index: 0,
+          isActive: false,
+          src: "",
+          normalizedKey: "",
+          mediaIds: [],
+          domSummary: "img+mat-spinner",
+        },
+        hist1,
+        hist2,
+      ],
+    });
+
+    assert.equal(res.picked, null, "Must strictly refuse to click historical assets when still unloaded");
+    assert.equal(res.refreshCount, 2, "Must stop refreshing after maxRefreshes");
+    assert.equal(refreshCalls, 2);
+    assert.deepEqual(res.lastUnloadedSummaries, ["#0(img+mat-spinner)"]);
+    assert.equal(
+      formatReferenceBindDiagnostic({
+        lastDrawerCount: res.lastDrawerCount,
+        beforeAssetCount: beforeAssetKeys.size,
+        picked: res.picked,
+        unloadedCount: res.lastPendingPlaceholderCount,
+        unloadedSummaries: res.lastUnloadedSummaries,
+      }),
+      "drawer=3, before=2, rpcIds=0, rpcUrls=0, picked=none, beforeChips=0, afterChips=0, unloaded=1, unloadedDom=#0(img+mat-spinner)"
+    );
+  }
+
+  // 3. Early exit when hasBoundChipFn reports prompt chip was already auto-bound
+  {
+    let virtualNow = 700000;
+    let checks = 0;
+    let refreshCalls = 0;
+    const res = await pollUploadedAssetCandidate({
+      nowFn: () => virtualNow,
+      waitFn: async (ms) => {
+        virtualNow += ms;
+      },
+      timeoutMs: 15000,
+      pollIntervalMs: 1000,
+      refreshAfterMs: 5000,
+      maxRefreshes: 2,
+      hasBoundChipFn: async () => {
+        checks += 1;
+        return checks >= 2;
+      },
+      refreshDrawerFn: async () => {
+        refreshCalls += 1;
+      },
+      beforeAssetKeys,
+      beforeDrawerCount: 2,
+      hasPreUploadSnapshot: true,
+      uploadSucceeded: true,
+      snapshotDrawer: async () => [
+        { index: 0, isActive: false, src: "", normalizedKey: "", mediaIds: [], domSummary: "img" },
+        hist1,
+        hist2,
+      ],
+    });
+    assert.equal(res.boundEarly, true);
+    assert.equal(res.picked, null);
+    assert.equal(refreshCalls, 0);
+  }
+
+  // 4. uploadSucceeded: false must NEVER trigger refreshDrawerFn even past refreshAfterMs
+  {
+    let virtualNow = 800000;
+    let refreshCalls = 0;
+    const res = await pollUploadedAssetCandidate({
+      nowFn: () => virtualNow,
+      waitFn: async (ms) => {
+        virtualNow += ms;
+      },
+      timeoutMs: 12000,
+      pollIntervalMs: 1000,
+      refreshAfterMs: 5000,
+      maxRefreshes: 2,
+      beforeAssetKeys,
+      beforeDrawerCount: 2,
+      hasPreUploadSnapshot: true,
+      uploadSucceeded: false,
+      refreshDrawerFn: async () => {
+        refreshCalls += 1;
+      },
+      snapshotDrawer: async () => [
+        { index: 0, isActive: false, src: "", normalizedKey: "", mediaIds: [], domSummary: "img" },
+        hist1,
+        hist2,
+      ],
+    });
+    assert.equal(res.picked, null);
+    assert.equal(res.refreshCount, 0);
+    assert.equal(refreshCalls, 0, "Must not refresh drawer when uploadSucceeded is false");
+  }
+
+  // 5. Aborting signal immediately stops polling without invoking refreshDrawerFn
+  {
+    let virtualNow = 900000;
+    let refreshCalls = 0;
+    const ac = new AbortController();
+    const res = await pollUploadedAssetCandidate({
+      nowFn: () => virtualNow,
+      waitFn: async (ms) => {
+        virtualNow += ms;
+        if (virtualNow - 900000 >= 2000) ac.abort();
+      },
+      timeoutMs: 20000,
+      pollIntervalMs: 1000,
+      refreshAfterMs: 5000,
+      maxRefreshes: 2,
+      signal: ac.signal,
+      beforeAssetKeys,
+      beforeDrawerCount: 2,
+      hasPreUploadSnapshot: true,
+      uploadSucceeded: true,
+      refreshDrawerFn: async () => {
+        refreshCalls += 1;
+      },
+      snapshotDrawer: async () => [
+        { index: 0, isActive: false, src: "", normalizedKey: "", mediaIds: [], domSummary: "img" },
+        hist1,
+        hist2,
+      ],
+    });
+    assert.equal(res.picked, null);
+    assert.equal(res.polls, 2, "Must stop immediately once signal.aborted becomes true");
+    assert.equal(refreshCalls, 0);
+  }
 });

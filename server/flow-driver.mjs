@@ -22,6 +22,8 @@ export const UPLOAD_RPC_WAIT_TIMEOUT_MS = 25000;
 export const DRAWER_ASSET_POLL_TIMEOUT_MS = 25000;
 export const DRAWER_ASSET_POLL_INTERVAL_MS = 300;
 export const DRAWER_DEDUP_FALLBACK_WAIT_MS = 2500;
+export const DRAWER_REFRESH_AFTER_MS = 5000;
+export const DRAWER_MAX_REFRESHES = 2;
 
 const UUID_ANY_RE = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/gi;
 
@@ -851,12 +853,12 @@ async function snapshotPromptBoxImages(page) {
     }));
 }
 
-async function snapshotStableDrawerAssets(page, maxWaitMs = 1800) {
+async function snapshotStableDrawerAssets(page, maxWaitMs = 1800, signal = null) {
   const deadline = Date.now() + maxWaitMs;
   let lastCount = -1;
   let stableRounds = 0;
   let latest = [];
-  while (Date.now() < deadline) {
+  while (Date.now() < deadline && !signal?.aborted) {
     latest = await snapshotDrawerAssetItems(page);
     const loadedCount = latest.filter((item) => Boolean(item.src)).length;
     if (loadedCount > 0 && loadedCount === lastCount) {
@@ -866,6 +868,7 @@ async function snapshotStableDrawerAssets(page, maxWaitMs = 1800) {
       stableRounds = 0;
       lastCount = loadedCount;
     }
+    if (signal?.aborted) break;
     await page.waitForTimeout(250);
   }
   return latest;
@@ -931,11 +934,33 @@ export async function snapshotDrawerAssetItems(page) {
             }
           }
         }
+        let domSummary = "";
+        if (!src) {
+          const tagCounts = new Map();
+          const descendants = Array.from(btn.querySelectorAll("*"));
+          for (const el of descendants) {
+            const tag = String(el?.tagName || "")
+              .toLowerCase()
+              .replace(/[^a-z0-9-]/g, "");
+            if (!tag) continue;
+            tagCounts.set(tag, (tagCounts.get(tag) || 0) + 1);
+          }
+          if (tagCounts.size === 0 && img) {
+            tagCounts.set("img", 1);
+          }
+          domSummary =
+            tagCounts.size > 0
+              ? Array.from(tagCounts.entries())
+                  .slice(0, 6)
+                  .map(([tag, count]) => (count > 1 ? `${tag}x${count}` : tag))
+                  .join("+")
+              : "empty";
+        }
         const isActive =
           btn.classList.contains("asset-item-active") ||
           btn.getAttribute("aria-selected") === "true" ||
           btn.getAttribute("aria-pressed") === "true";
-        return { index, isActive, src };
+        return { index, isActive, src, domSummary };
       });
     })
     .catch(() => []);
@@ -954,6 +979,10 @@ export async function pollUploadedAssetCandidate({
   timeoutMs = DRAWER_ASSET_POLL_TIMEOUT_MS,
   pollIntervalMs = DRAWER_ASSET_POLL_INTERVAL_MS,
   dedupFallbackAfterMs = DRAWER_DEDUP_FALLBACK_WAIT_MS,
+  refreshDrawerFn = null,
+  refreshAfterMs = DRAWER_REFRESH_AFTER_MS,
+  maxRefreshes = DRAWER_MAX_REFRESHES,
+  hasBoundChipFn = null,
   signal = null,
   beforeAssetKeys = null,
   beforeActiveKeys = null,
@@ -972,22 +1001,49 @@ export async function pollUploadedAssetCandidate({
     : beforeSet.size;
   const baselineUnloadedCount =
     Number.isFinite(beforeUnloadedCount) && beforeUnloadedCount > 0 ? beforeUnloadedCount : 0;
+  const effectiveMaxRefreshes =
+    Number.isFinite(maxRefreshes) && maxRefreshes > 0 ? Math.floor(maxRefreshes) : 0;
+  const effectiveRefreshAfterMs =
+    Number.isFinite(refreshAfterMs) && refreshAfterMs >= 0
+      ? refreshAfterMs
+      : DRAWER_REFRESH_AFTER_MS;
+
   const pollStart = nowFn();
   const deadline = pollStart + Math.max(0, timeoutMs);
+  let lastRefreshAt = pollStart;
+  let refreshCount = 0;
   let lastDrawerCount = 0;
   let lastLoadedCount = 0;
   let lastPendingPlaceholderCount = 0;
+  let lastUnloadedSummaries = [];
   let polls = 0;
   let picked = null;
+  let boundEarly = false;
 
   while (!signal?.aborted) {
+    if (typeof hasBoundChipFn === "function") {
+      const alreadyBound = await Promise.resolve(hasBoundChipFn()).catch(() => false);
+      if (alreadyBound) {
+        boundEarly = true;
+        break;
+      }
+    }
+
     polls += 1;
     const drawerItems = (await snapshotDrawer()) || [];
     lastDrawerCount = drawerItems.length;
-    lastPendingPlaceholderCount = drawerItems.filter(
+    const unloadedItems = drawerItems.filter(
       (item) => !String(item?.normalizedKey || item?.src || "").trim()
-    ).length;
+    );
+    lastPendingPlaceholderCount = unloadedItems.length;
     lastLoadedCount = drawerItems.length - lastPendingPlaceholderCount;
+    lastUnloadedSummaries = unloadedItems
+      .map((item) => {
+        const tagSummary = String(item?.domSummary || "").trim();
+        return tagSummary ? `#${item.index}(${tagSummary})` : "";
+      })
+      .filter(Boolean)
+      .slice(0, 3);
 
     picked = pickUploadedAssetCandidate(drawerItems, {
       beforeAssetKeys: beforeSet,
@@ -1007,7 +1063,39 @@ export async function pollUploadedAssetCandidate({
       lastPendingPlaceholderCount > baselineUnloadedCount ||
       (hasPreUploadSnapshot && drawerItems.length > baselineDrawerCount);
 
-    const elapsedMs = nowFn() - pollStart;
+    const now = nowFn();
+    const elapsedMs = now - pollStart;
+
+    // Google Flow frontend quirk: uploading a 2K image while the drawer stays open can leave
+    // the new button.asset-item card unhydrated (empty src) indefinitely until scrolled or
+    // closed & reopened. Refresh the drawer without overwriting pre-upload baselines.
+    if (
+      hasPendingPlaceholder &&
+      uploadSucceeded &&
+      typeof refreshDrawerFn === "function" &&
+      refreshCount < effectiveMaxRefreshes &&
+      now - lastRefreshAt >= effectiveRefreshAfterMs &&
+      now < deadline
+    ) {
+      refreshCount += 1;
+      try {
+        await refreshDrawerFn({
+          attempt: refreshCount,
+          drawerItems,
+          unloadedIndices: unloadedItems
+            .map((item) => item?.index)
+            .filter((idx) => typeof idx === "number" && idx >= 0),
+        });
+      } catch {
+        // non-fatal: continue polling safely
+      }
+      lastRefreshAt = nowFn();
+      if (!signal?.aborted) {
+        continue;
+      }
+      break;
+    }
+
     if (
       !hasPendingPlaceholder &&
       uploadSucceeded &&
@@ -1038,9 +1126,12 @@ export async function pollUploadedAssetCandidate({
 
   return {
     picked,
+    boundEarly,
     lastDrawerCount,
     lastLoadedCount,
     lastPendingPlaceholderCount,
+    lastUnloadedSummaries,
+    refreshCount,
     polls,
   };
 }
@@ -1070,6 +1161,7 @@ export function formatReferenceBindDiagnostic({
   beforeEmptyChipCount = 0,
   afterEmptyChipCount = 0,
   unloadedCount = 0,
+  unloadedSummaries = [],
 } = {}) {
   const pickedInfo = picked
     ? `${picked.index}:${picked.matchReason || "unknown"}`
@@ -1085,6 +1177,9 @@ export function formatReferenceBindDiagnostic({
   ];
   if (unloadedCount > 0) {
     parts.push(`unloaded=${unloadedCount}`);
+    if (Array.isArray(unloadedSummaries) && unloadedSummaries.length > 0) {
+      parts.push(`unloadedDom=${unloadedSummaries.join(",")}`);
+    }
   }
   if (bindMethod) {
     parts.push(`bind=${bindMethod}`);
@@ -1234,6 +1329,7 @@ async function uploadSingleFileViaTrigger(page, triggerLocator, filePath, signal
   let hasPreUploadSnapshot = false;
   let lastDrawerCount = 0;
   let lastUnloadedCount = 0;
+  let lastUnloadedSummaries = [];
   let picked = null;
   let bindResult = null;
   const uploadedMediaIds = new Set();
@@ -1323,7 +1419,7 @@ async function uploadSingleFileViaTrigger(page, triggerLocator, filePath, signal
       }
 
       // Wait for drawer thumbnails to finish rendering before snapshotting historical assets
-      const preDrawerItems = await snapshotStableDrawerAssets(page, 1800);
+      const preDrawerItems = await snapshotStableDrawerAssets(page, 1800, signal);
       hasPreUploadSnapshot = true;
       beforeDrawerCount = preDrawerItems.length;
       beforeUnloadedCount = preDrawerItems.filter(
@@ -1450,6 +1546,104 @@ async function uploadSingleFileViaTrigger(page, triggerLocator, filePath, signal
 
     await page.waitForTimeout(700);
     if ((await chipLocator.count().catch(() => 0)) <= beforeChipCount) {
+      const hasBoundChipFn = async () => (await chipLocator.count().catch(() => 0)) > beforeChipCount;
+      const refreshDrawerFn = triggerLocator
+        ? async ({ unloadedIndices = [] } = {}) => {
+            try {
+              if (signal?.aborted || (await hasBoundChipFn())) return;
+
+              // First try scrolling the unloaded placeholder card into view inside the open overlay
+              // in case IntersectionObserver lazy-loading paused thumbnail hydration.
+              const assetBtns = page.locator(".cdk-overlay-pane button.asset-item");
+              const targetIdx = unloadedIndices.length > 0 ? unloadedIndices[0] : 0;
+              if ((await assetBtns.count().catch(() => 0)) > targetIdx) {
+                await assetBtns
+                  .nth(targetIdx)
+                  .scrollIntoViewIfNeeded({ timeout: 1000 })
+                  .catch(() => {});
+                if (signal?.aborted) return;
+                await page.waitForTimeout(300);
+                if (signal?.aborted) return;
+                const afterScroll = await snapshotDrawerAssetItems(page);
+                const scrollPicked = pickUploadedAssetCandidate(afterScroll, {
+                  beforeAssetKeys,
+                  beforeActiveKeys,
+                  beforeFirstKey,
+                  beforeDrawerCount,
+                  beforeUnloadedCount,
+                  hasPreUploadSnapshot,
+                  uploadSucceeded,
+                  allowDedupFallback: false,
+                  uploadedMediaIds,
+                  uploadedUrlKeys,
+                });
+                if (
+                  scrollPicked &&
+                  (scrollPicked.matchReason === "upload_rpc" ||
+                    scrollPicked.matchReason === "new_drawer_item")
+                ) {
+                  return;
+                }
+              }
+
+              if (signal?.aborted || (await hasBoundChipFn())) return;
+
+              // Guard: only attempt Escape close + reopen when the drawer is open and triggerLocator exists.
+              if (
+                (await assetBtns.count().catch(() => 0)) === 0 ||
+                (await triggerLocator.count().catch(() => 0)) === 0
+              ) {
+                return;
+              }
+
+              // Close drawer and explicitly confirm it is hidden before touching triggerLocator.
+              await page.keyboard.press("Escape").catch(() => {});
+              await assetBtns
+                .first()
+                .waitFor({ state: "hidden", timeout: 1500 })
+                .catch(() => {});
+
+              if (signal?.aborted) return;
+              if ((await assetBtns.count().catch(() => 0)) > 0) {
+                const backdrop = page.locator(".cdk-overlay-backdrop").first();
+                if (await waitVisible(backdrop, 300)) {
+                  await backdrop.click({ timeout: 1000, force: true }).catch(() => {});
+                  await assetBtns
+                    .first()
+                    .waitFor({ state: "hidden", timeout: 1000 })
+                    .catch(() => {});
+                }
+              }
+              if ((await assetBtns.count().catch(() => 0)) > 0) {
+                // Drawer did not close; never click triggerLocator while overlay is still open.
+                return;
+              }
+
+              await page.waitForTimeout(200);
+              if (signal?.aborted || (await hasBoundChipFn())) return;
+
+              if (await waitVisible(triggerLocator, 2000)) {
+                if (signal?.aborted) return;
+                await triggerLocator.click({ timeout: 2500 }).catch(() => {});
+                await page.waitForTimeout(500);
+                if (signal?.aborted) return;
+
+                const reopenAgreeBtn = page.locator(agreeBtnSelector).first();
+                if (await waitVisible(reopenAgreeBtn, 500)) {
+                  if (signal?.aborted) return;
+                  await reopenAgreeBtn.click({ timeout: 1500 }).catch(() => {});
+                  await page.waitForTimeout(300);
+                }
+
+                if (signal?.aborted) return;
+                await snapshotStableDrawerAssets(page, 1800, signal);
+              }
+            } catch {
+              // non-fatal: let polling continue safely
+            }
+          }
+        : null;
+
       // Poll for the newly uploaded item in the drawer (waiting up to 25s for 2K CDN thumbnails)
       // and match strictly via pickUploadedAssetCandidate.
       // Never blindly click stale `.asset-item-active` or pre-selected `Add to prompt` BEFORE selecting `picked`!
@@ -1459,6 +1653,10 @@ async function uploadSingleFileViaTrigger(page, triggerLocator, filePath, signal
         timeoutMs: DRAWER_ASSET_POLL_TIMEOUT_MS,
         pollIntervalMs: DRAWER_ASSET_POLL_INTERVAL_MS,
         dedupFallbackAfterMs: DRAWER_DEDUP_FALLBACK_WAIT_MS,
+        refreshDrawerFn,
+        refreshAfterMs: DRAWER_REFRESH_AFTER_MS,
+        maxRefreshes: DRAWER_MAX_REFRESHES,
+        hasBoundChipFn,
         signal,
         beforeAssetKeys,
         beforeActiveKeys,
@@ -1472,8 +1670,9 @@ async function uploadSingleFileViaTrigger(page, triggerLocator, filePath, signal
       });
       lastDrawerCount = pollResult.lastDrawerCount;
       lastUnloadedCount = pollResult.lastPendingPlaceholderCount;
+      lastUnloadedSummaries = pollResult.lastUnloadedSummaries || [];
       picked = pollResult.picked;
-      if (picked) {
+      if (picked && !pollResult.boundEarly) {
         bindResult = await bindPickedAssetToPrompt(page, {
           picked,
           chipLocator,
@@ -1506,6 +1705,7 @@ async function uploadSingleFileViaTrigger(page, triggerLocator, filePath, signal
         beforeEmptyChipCount,
         afterEmptyChipCount,
         unloadedCount: lastUnloadedCount,
+        unloadedSummaries: lastUnloadedSummaries,
       });
       throw new FlowBrowserError(
         "REFERENCE_ERROR",
