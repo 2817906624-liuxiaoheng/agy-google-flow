@@ -53,7 +53,24 @@ export const ALLOWED_COLAB_HOSTS = new Set([
 export const OPEN_COLAB_TOOL_NAME = "open_colab_browser_connection";
 export const RUN_CELL_ASYNC_TOOL_NAME = "run_code_cell_async";
 export const GET_ASYNC_CELL_TASK_TOOL_NAME = "get_async_cell_task";
+export const RELEASE_COLAB_RUNTIME_TOOL_NAME = "release_colab_runtime";
+export const COLAB_UNASSIGN_PYTHON_CODE = [
+  "try:",
+  "    from google.colab import runtime as _agy_colab_rt",
+  '    print("[ColabMCP] Releasing current Colab runtime via unassign()...")',
+  "    _agy_colab_rt.unassign()",
+  '    print("[ColabMCP] Runtime unassign() completed.")',
+  "except Exception as _agy_rt_err:",
+  '    print(f"[ColabMCP] Runtime unassign() skipped/error: {_agy_rt_err}")',
+].join("\n");
 const UI_CONNECTION_TIMEOUT_MS = 60_000;
+const DEFAULT_RELEASE_TIMEOUT_MS = 10_000;
+const MIN_RELEASE_TIMEOUT_MS = 1_000;
+const MAX_RELEASE_TIMEOUT_MS = 30_000;
+const DEFAULT_POST_UNASSIGN_DELAY_MS = 1_500;
+const MAX_POST_UNASSIGN_DELAY_MS = 10_000;
+const DELETE_TEMP_CELL_TIMEOUT_MS = 2_000;
+const LIST_TOOLS_TIMEOUT_MS = 5_000;
 const DEFAULT_ASYNC_INITIAL_WAIT_MS = 3_000;
 const MAX_ASYNC_INITIAL_WAIT_MS = 15_000;
 const DEFAULT_ASYNC_TIMEOUT_MS = 20 * 60_000;
@@ -621,9 +638,515 @@ export async function runWaitCli(waitUrl) {
   }
 }
 
+function parseToolJsonPayload(result) {
+  if (result?.structuredContent && typeof result.structuredContent === "object") {
+    return result.structuredContent;
+  }
+  const rawText = extractTextFromToolResult(result).trim();
+  if (!rawText) return null;
+  try {
+    return JSON.parse(rawText);
+  } catch {
+    return null;
+  }
+}
+
+function getSchemaProperties(tool) {
+  return tool?.inputSchema?.properties && typeof tool.inputSchema.properties === "object"
+    ? tool.inputSchema.properties
+    : {};
+}
+
+function findToolByNames(tools, candidateNames) {
+  if (!Array.isArray(tools)) return null;
+  for (const name of candidateNames) {
+    const match = tools.find((t) => t && t.name === name);
+    if (match) return match;
+  }
+  return null;
+}
+
+function extractCellsFromGetCells(result) {
+  const parsed = parseToolJsonPayload(result);
+  const cells = Array.isArray(parsed)
+    ? parsed
+    : Array.isArray(parsed?.cells)
+      ? parsed.cells
+      : [];
+  return cells.filter((c) => c && typeof c === "object");
+}
+
+function extractCellId(cell) {
+  if (!cell || typeof cell !== "object") return "";
+  const id = cell.id ?? cell.cellId ?? cell.cell_id ?? cell?.metadata?.id;
+  return typeof id === "string" ? id.trim() : "";
+}
+
+function extractCellSourceText(cell) {
+  if (!cell || typeof cell !== "object") return "";
+  for (const field of ["code", "source", "content", "text"]) {
+    const val = cell[field];
+    if (typeof val === "string") return val;
+    if (Array.isArray(val)) return val.join("");
+  }
+  return "";
+}
+
+function extractCellIdsFromGetCells(result) {
+  return extractCellsFromGetCells(result)
+    .map((c) => extractCellId(c))
+    .filter(Boolean);
+}
+
+function extractCreatedCellId(result) {
+  const parsed = parseToolJsonPayload(result);
+  if (parsed && typeof parsed === "object") {
+    const direct =
+      parsed.newCellId ??
+      parsed.new_cell_id ??
+      parsed.cellId ??
+      parsed.cell_id ??
+      parsed.id ??
+      parsed.cell?.id ??
+      parsed.cell?.cellId ??
+      parsed.cell?.cell_id;
+    if (typeof direct === "string" && direct.trim()) {
+      return direct.trim();
+    }
+  }
+  return "";
+}
+
+function buildAddCellArguments(addTool, code, insertIndex) {
+  const props = getSchemaProperties(addTool);
+  const hasExplicitProps = Object.keys(props).length > 0;
+  const args = {};
+
+  let codeKey = "";
+  for (const key of ["code", "content", "source", "text"]) {
+    if (key in props) {
+      codeKey = key;
+      break;
+    }
+  }
+  if (codeKey) {
+    args[codeKey] = code;
+  } else if (!hasExplicitProps) {
+    args.code = code;
+  } else {
+    return null;
+  }
+
+  for (const key of ["cellIndex", "cell_index", "index", "position", "atIndex"]) {
+    if (key in props) {
+      args[key] = Math.max(0, Number.isInteger(insertIndex) ? insertIndex : 0);
+      break;
+    }
+  }
+
+  if ("language" in props) {
+    args.language = "python";
+  }
+
+  for (const key of ["cellType", "cell_type", "type"]) {
+    if (key in props) {
+      args[key] = "code";
+      break;
+    }
+  }
+
+  return args;
+}
+
+function runToolAcceptsCellId(runTool) {
+  const props = getSchemaProperties(runTool);
+  const keys = Object.keys(props);
+  if (keys.length === 0) return true;
+  return ["cellId", "cell_id", "id"].some((k) => k in props);
+}
+
+function isSupportedRunToolSchema(runTool) {
+  const props = getSchemaProperties(runTool);
+  const keys = Object.keys(props);
+  if (keys.length === 0) return true;
+  return ["cellId", "cell_id", "id", "cellIndex", "cell_index", "index"].some((k) => k in props);
+}
+
+function buildRunCellArguments(runTool, cellId, cellIndex) {
+  const props = getSchemaProperties(runTool);
+  const hasExplicitProps = Object.keys(props).length > 0;
+  for (const key of ["cellId", "cell_id", "id"]) {
+    if (key in props) {
+      return cellId ? { [key]: cellId } : null;
+    }
+  }
+  for (const key of ["cellIndex", "cell_index", "index"]) {
+    if (key in props && Number.isInteger(cellIndex) && cellIndex >= 0) {
+      return { [key]: cellIndex };
+    }
+  }
+  if (!hasExplicitProps && cellId) {
+    return { cellId };
+  }
+  return null;
+}
+
+function buildDeleteCellArguments(deleteTool, cellId, cellIndex) {
+  const props = getSchemaProperties(deleteTool);
+  const hasExplicitProps = Object.keys(props).length > 0;
+  for (const key of ["cellId", "cell_id", "id"]) {
+    if (key in props) {
+      return cellId ? { [key]: cellId } : null;
+    }
+  }
+  for (const key of ["cellIds", "cell_ids"]) {
+    if (key in props) {
+      return cellId ? { [key]: [cellId] } : null;
+    }
+  }
+  for (const key of ["cellIndex", "cell_index", "index"]) {
+    if (key in props && Number.isInteger(cellIndex) && cellIndex >= 0) {
+      return { [key]: cellIndex };
+    }
+  }
+  if (!hasExplicitProps && cellId) {
+    return { cellId };
+  }
+  return null;
+}
+
+function isTimeoutError(err) {
+  if (!err) return false;
+  const msg = err instanceof Error ? err.message : String(err);
+  return /timed?\s*out|timeout|-32001/i.test(msg);
+}
+
+const NON_DISCONNECT_ERROR_RE =
+  /(?:kernel\s+is\s+busy|\bbusy\b|skipped\/error|cannot\s+connect|failed\s+to\s+(?:establish\s+)?connect|unable\s+to\s+connect|permission\s+denied|no\s+runtime|not\s+found|invalid\s+(?:arg|param|cell))/i;
+
+const KERNEL_DISCONNECT_ERROR_RE =
+  /(?:kernel\s+(?:died|dead|disconnected|terminated|restarting|closed|shut\s*down|stopped)|runtime\s+(?:disconnected|terminated|unassigned|reset|closed|shut\s*down)|websocket\s+(?:closed|not\s+open|disconnected)|connection\s+(?:closed|reset|lost|dropped|terminated)|transport\s+(?:closed|disconnected)|socket\s+(?:closed|hang\s*up|ended|reset)|\beof\b|not\s+open)/i;
+
+function isKernelDisconnectError(msg) {
+  const text = String(msg || "");
+  if (!text) return false;
+  if (NON_DISCONNECT_ERROR_RE.test(text)) return false;
+  return KERNEL_DISCONNECT_ERROR_RE.test(text);
+}
+
+async function raceWithTimeout(promise, timeoutMs) {
+  const safeMs = Math.max(1, Number(timeoutMs) || 1);
+  // Prevent unhandled rejections if timeout wins before the underlying promise rejects
+  Promise.resolve(promise).catch(() => {});
+  let timer = null;
+  try {
+    return await new Promise((resolve) => {
+      let settled = false;
+      const done = (outcome) => {
+        if (settled) return;
+        settled = true;
+        if (timer) {
+          clearTimeout(timer);
+          timer = null;
+        }
+        resolve(outcome);
+      };
+      timer = setTimeout(() => done({ timedOut: true }), safeMs);
+      Promise.resolve(promise).then(
+        (value) => done({ timedOut: false, value }),
+        (error) => done({ timedOut: false, error })
+      );
+    });
+  } finally {
+    if (timer) {
+      clearTimeout(timer);
+      timer = null;
+    }
+  }
+}
+
+/**
+ * Best-effort release of the currently attached Colab VM via `google.colab.runtime.unassign()`
+ * using dynamically discovered remote Colab browser MCP tools.
+ */
+export async function releaseColabRuntime({
+  bridge,
+  timeoutMs = DEFAULT_RELEASE_TIMEOUT_MS,
+  postUnassignDelayMs = DEFAULT_POST_UNASSIGN_DELAY_MS,
+} = {}) {
+  if (!bridge || !bridge.isConnected() || !bridge.proxyClient) {
+    return { ok: false, released: false, reason: "not_connected" };
+  }
+
+  const hasNumericTimeout = typeof timeoutMs === "number" && Number.isFinite(timeoutMs);
+  const effectiveTimeoutMs = Math.max(
+    50,
+    Math.min(MAX_RELEASE_TIMEOUT_MS, hasNumericTimeout ? timeoutMs : DEFAULT_RELEASE_TIMEOUT_MS)
+  );
+  const hasNumericPostDelay = typeof postUnassignDelayMs === "number" && Number.isFinite(postUnassignDelayMs);
+  const effectivePostDelayMs = Math.max(
+    0,
+    Math.min(MAX_POST_UNASSIGN_DELAY_MS, hasNumericPostDelay ? postUnassignDelayMs : DEFAULT_POST_UNASSIGN_DELAY_MS)
+  );
+
+  const proxyClient = bridge.proxyClient;
+  const isSameSessionConnected = () =>
+    Boolean(bridge.isConnected() && bridge.proxyClient === proxyClient);
+  const deadline = Date.now() + effectiveTimeoutMs;
+  const remainingMs = (capMs = effectiveTimeoutMs) =>
+    Math.max(50, Math.min(capMs, deadline - Date.now()));
+
+  // 1. Dynamically discover remote Colab browser MCP tools and their input schemas
+  const listTimeout = remainingMs(LIST_TOOLS_TIMEOUT_MS);
+  const listOutcome = await raceWithTimeout(
+    proxyClient.listTools(undefined, { timeout: listTimeout }),
+    listTimeout
+  );
+  if (listOutcome.timedOut || isTimeoutError(listOutcome.error)) {
+    return { ok: false, released: false, reason: "timeout" };
+  }
+  if (listOutcome.error) {
+    if (!isSameSessionConnected()) {
+      return { ok: false, released: false, reason: "not_connected" };
+    }
+    return {
+      ok: false,
+      released: false,
+      reason: "list_tools_failed",
+      error: listOutcome.error instanceof Error ? listOutcome.error.message : String(listOutcome.error),
+    };
+  }
+
+  const remoteTools = Array.isArray(listOutcome.value?.tools) ? listOutcome.value.tools : [];
+  const addTool = findToolByNames(remoteTools, [
+    "add_code_cell",
+    "add_cell",
+    "insert_code_cell",
+    "create_code_cell",
+    "create_cell",
+  ]);
+  const runTool = findToolByNames(remoteTools, [
+    "run_code_cell",
+    "execute_code_cell",
+    "run_cell",
+  ]);
+  const getCellsTool = findToolByNames(remoteTools, ["get_cells", "list_cells"]);
+  const deleteTool = findToolByNames(remoteTools, [
+    "delete_cell",
+    "remove_cell",
+    "delete_cells",
+  ]);
+
+  if (!addTool || !runTool || !isSupportedRunToolSchema(runTool)) {
+    return { ok: false, released: false, reason: "unsupported_remote_tools" };
+  }
+
+  // 2. Snapshot current cell IDs so we append cleanly and can safely diff if add_code_cell returns {}
+  let beforeCellIds = null;
+  let insertIndex = 0;
+  if (getCellsTool && Date.now() < deadline) {
+    const getProps = getSchemaProperties(getCellsTool);
+    const getArgs = {};
+    if ("includeOutputs" in getProps) getArgs.includeOutputs = false;
+    const getTimeout = remainingMs(3_000);
+    const beforeOutcome = await raceWithTimeout(
+      proxyClient.callTool({ name: getCellsTool.name, arguments: getArgs }, undefined, { timeout: getTimeout }),
+      getTimeout
+    );
+    if (!beforeOutcome.timedOut && !beforeOutcome.error && !beforeOutcome.value?.isError) {
+      beforeCellIds = extractCellIdsFromGetCells(beforeOutcome.value);
+      insertIndex = beforeCellIds.length;
+    }
+  }
+
+  // 3. Insert temporary unassign() code cell with a unique per-call marker without mutating existing cells
+  const cellMarker = `# __agy_colab_unassign_${crypto.randomBytes(8).toString("hex")}__`;
+  const unassignCode = `${cellMarker}\n${COLAB_UNASSIGN_PYTHON_CODE}`;
+  const addArgs = buildAddCellArguments(addTool, unassignCode, insertIndex);
+  if (!addArgs) {
+    return { ok: false, released: false, reason: "unsupported_remote_tools" };
+  }
+  if (Date.now() >= deadline) {
+    return { ok: false, released: false, reason: "timeout" };
+  }
+  const addTimeout = remainingMs(5_000);
+  const addOutcome = await raceWithTimeout(
+    proxyClient.callTool({ name: addTool.name, arguments: addArgs }, undefined, { timeout: addTimeout }),
+    addTimeout
+  );
+  if (addOutcome.timedOut || isTimeoutError(addOutcome.error)) {
+    return { ok: false, released: false, reason: "timeout" };
+  }
+  if (addOutcome.error || addOutcome.value?.isError) {
+    const errText = addOutcome.error
+      ? addOutcome.error instanceof Error
+        ? addOutcome.error.message
+        : String(addOutcome.error)
+      : extractTextFromToolResult(addOutcome.value);
+    return {
+      ok: false,
+      released: false,
+      reason: "add_cell_failed",
+      ...(errText ? { error: truncateOutput(errText, 1_000) } : {}),
+    };
+  }
+
+  let createdCellId = extractCreatedCellId(addOutcome.value);
+  let verifiedCellIndex = createdCellId && Array.isArray(beforeCellIds) ? insertIndex : -1;
+
+  const needsAfterLookup =
+    !createdCellId || (verifiedCellIndex < 0 && !runToolAcceptsCellId(runTool));
+
+  if (needsAfterLookup && getCellsTool && Date.now() < deadline) {
+    const getProps = getSchemaProperties(getCellsTool);
+    const getArgs = {};
+    if ("includeOutputs" in getProps) getArgs.includeOutputs = false;
+    const afterTimeout = remainingMs(3_000);
+    const afterOutcome = await raceWithTimeout(
+      proxyClient.callTool({ name: getCellsTool.name, arguments: getArgs }, undefined, { timeout: afterTimeout }),
+      afterTimeout
+    );
+    if (!afterOutcome.timedOut && !afterOutcome.error && !afterOutcome.value?.isError) {
+      const afterCells = extractCellsFromGetCells(afterOutcome.value);
+
+      // 3a. First match by unique per-call code marker (safe even when initial get_cells failed)
+      const markerIdx = afterCells.findIndex((c) => extractCellSourceText(c).includes(cellMarker));
+      if (markerIdx >= 0) {
+        const matchedId = extractCellId(afterCells[markerIdx]);
+        if (matchedId) createdCellId = matchedId;
+        verifiedCellIndex = markerIdx;
+      } else if (createdCellId) {
+        const idIdx = afterCells.findIndex((c) => extractCellId(c) === createdCellId);
+        if (idIdx >= 0) verifiedCellIndex = idIdx;
+      } else if (Array.isArray(beforeCellIds)) {
+        // 3b. Only diff against beforeCellIds when the pre-insert snapshot actually succeeded
+        const beforeSet = new Set(beforeCellIds);
+        const newEntries = [];
+        for (let i = 0; i < afterCells.length; i += 1) {
+          const id = extractCellId(afterCells[i]);
+          if (id && !beforeSet.has(id)) {
+            newEntries.push({ id, index: i });
+          }
+        }
+        if (newEntries.length > 0) {
+          const atInsert = newEntries.find((entry) => entry.index === insertIndex);
+          const picked = atInsert || newEntries[newEntries.length - 1];
+          createdCellId = picked.id;
+          verifiedCellIndex = picked.index;
+        }
+      }
+    }
+  }
+
+  // Shared best-effort cleanup helper pinned to the original session's proxyClient
+  const cleanupTempCell = async () => {
+    if (!deleteTool || !isSameSessionConnected()) return false;
+    if (!createdCellId && verifiedCellIndex < 0) return false;
+    const deleteArgs = buildDeleteCellArguments(deleteTool, createdCellId, verifiedCellIndex);
+    if (!deleteArgs) return false;
+    const delOutcome = await raceWithTimeout(
+      proxyClient.callTool(
+        { name: deleteTool.name, arguments: deleteArgs },
+        undefined,
+        { timeout: DELETE_TEMP_CELL_TIMEOUT_MS }
+      ),
+      DELETE_TEMP_CELL_TIMEOUT_MS
+    );
+    return !delOutcome.timedOut && !delOutcome.error && !delOutcome.value?.isError;
+  };
+
+  const runArgs = buildRunCellArguments(runTool, createdCellId, verifiedCellIndex);
+  if (!runArgs) {
+    const tempCellDeleted = await cleanupTempCell();
+    return {
+      ok: false,
+      released: false,
+      reason: createdCellId || verifiedCellIndex >= 0 ? "unsupported_remote_tools" : "missing_cell_id",
+      ...(createdCellId ? { tempCellId: createdCellId, tempCellDeleted } : {}),
+    };
+  }
+
+  // 4. Execute temporary cell; genuine kernel/WS disconnect during unassign() counts as released
+  if (Date.now() >= deadline) {
+    const tempCellDeleted = await cleanupTempCell();
+    return {
+      ok: false,
+      released: false,
+      reason: "timeout",
+      ...(createdCellId ? { tempCellId: createdCellId, tempCellDeleted } : {}),
+    };
+  }
+
+  const runTimeout = remainingMs(effectiveTimeoutMs);
+  const runOutcome = await raceWithTimeout(
+    proxyClient.callTool({ name: runTool.name, arguments: runArgs }, undefined, { timeout: runTimeout }),
+    runTimeout
+  );
+
+  let released = false;
+  let reason = "unknown";
+  let output = "";
+  let error = "";
+
+  if (runOutcome.timedOut || isTimeoutError(runOutcome.error)) {
+    released = false;
+    reason = "timeout";
+  } else if (runOutcome.error) {
+    const errMsg = runOutcome.error instanceof Error ? runOutcome.error.message : String(runOutcome.error);
+    if (!isSameSessionConnected() || isKernelDisconnectError(errMsg)) {
+      released = true;
+      reason = "kernel_disconnected";
+    } else {
+      released = false;
+      reason = "run_failed";
+      error = errMsg;
+    }
+  } else {
+    output = extractTextFromToolResult(runOutcome.value);
+    if (runOutcome.value?.isError) {
+      if (!isSameSessionConnected() || isKernelDisconnectError(output)) {
+        released = true;
+        reason = "kernel_disconnected";
+      } else {
+        released = false;
+        reason = "run_error";
+        error = output || "run_code_cell returned an error";
+      }
+    } else if (
+      output.includes("Runtime unassign() skipped/error:") &&
+      !output.includes("Runtime unassign() completed.")
+    ) {
+      released = false;
+      reason = "unassign_exception";
+    } else {
+      released = true;
+      reason = "unassigned";
+    }
+  }
+
+  // 5. Best-effort cleanup of the temporary cell if the SAME WS session is still open
+  const tempCellDeleted = await cleanupTempCell();
+
+  // 6. Brief cooldown so Colab backend frees the GPU quota slot before opening the next notebook
+  if (released && effectivePostDelayMs > 0) {
+    await new Promise((resolve) => setTimeout(resolve, effectivePostDelayMs));
+  }
+
+  return {
+    ok: released,
+    released,
+    reason,
+    ...(createdCellId ? { tempCellId: createdCellId, tempCellDeleted } : {}),
+    ...(output ? { output: truncateOutput(output, 2_000) } : {}),
+    ...(error ? { error: truncateOutput(error, 1_000) } : {}),
+  };
+}
+
 export function createColabMcpServer({
   openBrowser = openUrlInSystemBrowser,
   connectionTimeoutMs = UI_CONNECTION_TIMEOUT_MS,
+  releaseTimeoutMs = DEFAULT_RELEASE_TIMEOUT_MS,
+  postUnassignDelayMs = DEFAULT_POST_UNASSIGN_DELAY_MS,
   host = "localhost",
 } = {}) {
   const server = new Server(
@@ -767,13 +1290,32 @@ export function createColabMcpServer({
     onHttpRequest: handleWaitHttpRequest,
   });
 
+  const defaultReleaseTimeoutMs = Math.max(
+    50,
+    Math.min(
+      MAX_RELEASE_TIMEOUT_MS,
+      typeof releaseTimeoutMs === "number" && Number.isFinite(releaseTimeoutMs)
+        ? releaseTimeoutMs
+        : DEFAULT_RELEASE_TIMEOUT_MS
+    )
+  );
+  const defaultPostUnassignDelayMs = Math.max(
+    0,
+    Math.min(
+      MAX_POST_UNASSIGN_DELAY_MS,
+      typeof postUnassignDelayMs === "number" && Number.isFinite(postUnassignDelayMs)
+        ? postUnassignDelayMs
+        : DEFAULT_POST_UNASSIGN_DELAY_MS
+    )
+  );
+
   const openToolDef = {
     name: OPEN_COLAB_TOOL_NAME,
     description:
       "Opens a connection to a Google Colab browser session and unlocks notebook editing tools. " +
-      "Accepts optional `notebook_url`, `gpu_type` (`G4` | `A100` | `L4` | `T4`), and `force_reconnect` (boolean). " +
+      "Accepts optional `notebook_url`, `gpu_type` (`G4` | `A100` | `L4` | `T4`), `force_reconnect` (boolean), and `release_current_runtime` (boolean, default true). " +
       "GPU fallback order follows the user's `remoteWorkerAllowedGpus` priority list; if a GPU tier is unavailable or downgraded, " +
-      "call again with the next `gpu_type` and `force_reconnect: true`. " +
+      "call again with the next `gpu_type` and `force_reconnect: true` — by default this releases the current Colab runtime via `google.colab.runtime.unassign()` before disconnecting and opening the next GPU notebook. " +
       "Returns a boolean representing whether the connection attempt succeeded.",
     inputSchema: {
       type: "object",
@@ -793,6 +1335,11 @@ export function createColabMcpServer({
           type: "boolean",
           description:
             "When true, disconnects any active Colab WebSocket session (rotating the proxy token) and opens the requested notebook URL/GPU tier.",
+        },
+        release_current_runtime: {
+          type: "boolean",
+          description:
+            "When true (default) and force_reconnect is true while a Colab session is connected, calls google.colab.runtime.unassign() in the current notebook before disconnecting and opening the next GPU notebook, preventing Colab concurrent-GPU-session limits and idle CU burn.",
         },
       },
     },
@@ -851,10 +1398,32 @@ export function createColabMcpServer({
     },
   };
 
+  const releaseColabRuntimeToolDef = {
+    name: RELEASE_COLAB_RUNTIME_TOOL_NAME,
+    description:
+      "Releases the currently connected Google Colab runtime via `google.colab.runtime.unassign()` by inserting and executing a temporary code cell (and cleaning it up best-effort). " +
+      "Use this to immediately free a downgraded or unused Colab GPU runtime before Cell 4 Worker is online, preventing Colab concurrent-session blocks and idle Compute Unit burn.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        timeoutMs: {
+          type: "number",
+          description:
+            "Maximum time in milliseconds to wait for runtime release (default 10000, range 1000..30000).",
+        },
+        postUnassignDelayMs: {
+          type: "number",
+          description:
+            "Optional post-unassign cooldown delay in milliseconds so Colab backend releases the GPU quota slot (default 1500, range 0..10000).",
+        },
+      },
+    },
+  };
+
   server.setRequestHandler(ListToolsRequestSchema, async () => {
     const tools = [openToolDef];
     if (bridge.isConnected() && bridge.proxyClient) {
-      tools.push(runCellAsyncToolDef, getAsyncCellTaskToolDef);
+      tools.push(runCellAsyncToolDef, getAsyncCellTaskToolDef, releaseColabRuntimeToolDef);
       try {
         const remote = await bridge.proxyClient.listTools();
         if (Array.isArray(remote?.tools)) {
@@ -864,7 +1433,8 @@ export function createColabMcpServer({
               tool.name &&
               tool.name !== OPEN_COLAB_TOOL_NAME &&
               tool.name !== RUN_CELL_ASYNC_TOOL_NAME &&
-              tool.name !== GET_ASYNC_CELL_TASK_TOOL_NAME
+              tool.name !== GET_ASYNC_CELL_TASK_TOOL_NAME &&
+              tool.name !== RELEASE_COLAB_RUNTIME_TOOL_NAME
             ) {
               tools.push(tool);
             }
@@ -884,6 +1454,7 @@ export function createColabMcpServer({
       const requestedUrl = typeof args?.notebook_url === "string" ? args.notebook_url.trim() : "";
       const requestedGpu = typeof args?.gpu_type === "string" ? args.gpu_type.trim() : "";
       const forceReconnect = Boolean(args?.force_reconnect);
+      const releaseCurrentRuntime = args?.release_current_runtime !== false;
 
       let resolvedBaseUrl;
       let normalizedGpu = "";
@@ -897,7 +1468,30 @@ export function createColabMcpServer({
         };
       }
 
+      let previousRuntimeReleased;
+      let previousRuntimeReleaseReason;
+
       if (forceReconnect) {
+        previousRuntimeReleased = false;
+        // Fail in-flight async cell tasks first so watchOutputPattern polling stops immediately
+        // and --wait callers receive a consistent switching reason before release/disconnect.
+        failAllRunningTasks("Switching Colab GPU notebook");
+        if (releaseCurrentRuntime && bridge.isConnected() && bridge.proxyClient) {
+          try {
+            const releaseResult = await releaseColabRuntime({
+              bridge,
+              timeoutMs: defaultReleaseTimeoutMs,
+              postUnassignDelayMs: defaultPostUnassignDelayMs,
+            });
+            previousRuntimeReleased = Boolean(releaseResult.released);
+            previousRuntimeReleaseReason = String(
+              releaseResult.reason || (previousRuntimeReleased ? "unassigned" : "unknown")
+            );
+          } catch (err) {
+            previousRuntimeReleased = false;
+            previousRuntimeReleaseReason = err instanceof Error ? err.message : String(err);
+          }
+        }
         // Unconditionally rotate proxy token & close any active or half-open WS
         await bridge.disconnectActiveClient("Switching Colab GPU notebook");
       } else if (bridge.isConnected()) {
@@ -933,7 +1527,31 @@ export function createColabMcpServer({
           result: connected,
           notebookUrl: resolvedBaseUrl,
           ...(normalizedGpu ? { gpuType: normalizedGpu } : {}),
+          ...(forceReconnect ? { previousRuntimeReleased: Boolean(previousRuntimeReleased) } : {}),
+          ...(previousRuntimeReleaseReason ? { previousRuntimeReleaseReason } : {}),
         },
+      };
+    }
+
+    if (name === RELEASE_COLAB_RUNTIME_TOOL_NAME) {
+      const requestedTimeout =
+        typeof args?.timeoutMs === "number" && Number.isFinite(args.timeoutMs)
+          ? Math.max(MIN_RELEASE_TIMEOUT_MS, Math.min(MAX_RELEASE_TIMEOUT_MS, args.timeoutMs))
+          : defaultReleaseTimeoutMs;
+      const requestedPostDelay =
+        typeof args?.postUnassignDelayMs === "number" && Number.isFinite(args.postUnassignDelayMs)
+          ? Math.max(0, Math.min(MAX_POST_UNASSIGN_DELAY_MS, args.postUnassignDelayMs))
+          : defaultPostUnassignDelayMs;
+
+      const releaseResult = await releaseColabRuntime({
+        bridge,
+        timeoutMs: requestedTimeout,
+        postUnassignDelayMs: requestedPostDelay,
+      });
+      return {
+        isError: !releaseResult.ok,
+        content: [{ type: "text", text: JSON.stringify(releaseResult, null, 2) }],
+        structuredContent: releaseResult,
       };
     }
 

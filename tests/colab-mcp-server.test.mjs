@@ -15,6 +15,7 @@ import {
   DEFAULT_COLAB_GPU_PRIORITY,
   GET_ASYNC_CELL_TASK_TOOL_NAME,
   OPEN_COLAB_TOOL_NAME,
+  RELEASE_COLAB_RUNTIME_TOOL_NAME,
   RUN_CELL_ASYNC_TOOL_NAME,
   buildColabFallbackCandidates,
   createColabMcpServer,
@@ -470,6 +471,8 @@ test("GPU tier notebook resolution, ordered allowedGpus priority, and force_reco
   const { server, bridge } = createColabMcpServer({
     host: "127.0.0.1",
     connectionTimeoutMs: 5000,
+    releaseTimeoutMs: 250,
+    postUnassignDelayMs: 0,
     openBrowser: (url) => {
       openedUrls.push(url);
       const hash = new URL(url).hash.replace(/^#/, "");
@@ -492,6 +495,14 @@ test("GPU tier notebook resolution, ordered allowedGpus priority, and force_reco
                 capabilities: { tools: {} },
                 serverInfo: { name: "mock-colab", version: "1.0.0" },
               },
+            })
+          );
+        } else if (msg.method === "tools/list") {
+          ws.send(
+            JSON.stringify({
+              jsonrpc: "2.0",
+              id: msg.id,
+              result: { tools: [] },
             })
           );
         }
@@ -554,4 +565,749 @@ test("GPU tier notebook resolution, ordered allowedGpus priority, and force_reco
   assert.equal(third.structuredContent.gpuType, "L4");
   const thirdToken = new URLSearchParams(new URL(openedUrls[2]).hash.slice(1)).get("mcpProxyToken");
   assert.notEqual(tokenBeforeHalfOpen, thirdToken, "force_reconnect must rotate token even when previous WS was half-open");
+});
+
+function validateMockToolCall(tools, toolName, toolArgs) {
+  const tool = tools.find((t) => t.name === toolName);
+  if (!tool) return `Unknown tool: ${toolName}`;
+  const schema = tool.inputSchema || {};
+  const props = schema.properties || {};
+  const argsObj = toolArgs && typeof toolArgs === "object" ? toolArgs : {};
+  if (schema.additionalProperties === false) {
+    for (const key of Object.keys(argsObj)) {
+      if (!(key in props)) {
+        return `Additional property not allowed for ${toolName}: ${key}`;
+      }
+    }
+  }
+  if (Array.isArray(schema.required)) {
+    for (const reqKey of schema.required) {
+      if (!(reqKey in argsObj) || argsObj[reqKey] === undefined) {
+        return `Missing required property for ${toolName}: ${reqKey}`;
+      }
+    }
+  }
+  return null;
+}
+
+function createMockColabRemoteTools({ includeAddCell = true, includeDeleteCell = true } = {}) {
+  const tools = [
+    {
+      name: "get_cells",
+      inputSchema: {
+        type: "object",
+        additionalProperties: false,
+        properties: {
+          cellIndexStart: { type: "integer" },
+          cellIndexEnd: { type: "integer" },
+          includeOutputs: { type: "boolean" },
+        },
+      },
+    },
+    {
+      name: "run_code_cell",
+      inputSchema: {
+        type: "object",
+        additionalProperties: false,
+        properties: {
+          cellId: { type: "string" },
+        },
+        required: ["cellId"],
+      },
+    },
+  ];
+  if (includeAddCell) {
+    tools.push({
+      name: "add_code_cell",
+      inputSchema: {
+        type: "object",
+        additionalProperties: false,
+        properties: {
+          cellIndex: { type: "integer" },
+          code: { type: "string" },
+          language: { type: "string", enum: ["python", "r", "julia"] },
+        },
+        required: ["cellIndex", "language", "code"],
+      },
+    });
+  }
+  if (includeDeleteCell) {
+    tools.push({
+      name: "delete_cell",
+      inputSchema: {
+        type: "object",
+        additionalProperties: false,
+        properties: {
+          cellId: { type: "string" },
+        },
+        required: ["cellId"],
+      },
+    });
+  }
+  return tools;
+}
+
+test("release_colab_runtime tool visibility, temp cell unassign+cleanup, empty add_code_cell diffing, and kernel disconnect handling", async (t) => {
+  const { server, bridge } = createColabMcpServer({
+    host: "127.0.0.1",
+    releaseTimeoutMs: 2000,
+    postUnassignDelayMs: 0,
+    openBrowser: () => {},
+  });
+  const port = await bridge.start();
+  const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+  const mcpClient = new Client({ name: "release-runtime-test", version: "1.0.0" });
+  const sockets = [];
+
+  t.after(async () => {
+    for (const s of sockets) {
+      try { s.close(); } catch {}
+    }
+    await mcpClient.close().catch(() => {});
+    await server.close().catch(() => {});
+    await bridge.close().catch(() => {});
+  });
+
+  await server.connect(serverTransport);
+  await mcpClient.connect(clientTransport);
+
+  // 1. Disconnected: release_colab_runtime is NOT listed; direct call reports not_connected
+  const disconnectedTools = (await mcpClient.listTools()).tools.map((tool) => tool.name);
+  assert.equal(disconnectedTools.includes(RELEASE_COLAB_RUNTIME_TOOL_NAME), false);
+
+  const notConnectedRes = await mcpClient.callTool({
+    name: RELEASE_COLAB_RUNTIME_TOOL_NAME,
+    arguments: { postUnassignDelayMs: 0 },
+  });
+  assert.equal(notConnectedRes.isError, true);
+  assert.deepEqual(notConnectedRes.structuredContent, {
+    ok: false,
+    released: false,
+    reason: "not_connected",
+  });
+
+  // Helper to connect a mock Colab frontend with customizable behavior
+  async function attachMockColab({
+    returnEmptyAddResult = false,
+    disconnectOnRun = false,
+    failInitialGetCells = false,
+    omitSourceInGetCells = false,
+    customTools = null,
+    runCellResponse = null,
+    onEvent = () => {},
+  } = {}) {
+    const tools = customTools || createMockColabRemoteTools();
+    const cells = [
+      { id: "cell-0-intro", code: "# User intro cell" },
+      { id: "cell-1-params", code: "PROFILE = 'Custom'" },
+    ];
+    let addedCounter = 0;
+    let getCellsCalls = 0;
+    const ws = new WebSocket(
+      `ws://127.0.0.1:${port}/?access_token=${encodeURIComponent(bridge.token)}`,
+      ["mcp"],
+      { headers: { Origin: "https://colab.research.google.com" } }
+    );
+    sockets.push(ws);
+
+    ws.on("message", (raw) => {
+      const msg = JSON.parse(raw.toString("utf8"));
+      if (msg.method === "initialize") {
+        ws.send(
+          JSON.stringify({
+            jsonrpc: "2.0",
+            id: msg.id,
+            result: {
+              protocolVersion: msg.params?.protocolVersion || "2024-11-05",
+              capabilities: { tools: {} },
+              serverInfo: { name: "mock-colab-frontend", version: "1.0.0" },
+            },
+          })
+        );
+      } else if (msg.method === "tools/list") {
+        ws.send(
+          JSON.stringify({
+            jsonrpc: "2.0",
+            id: msg.id,
+            result: { tools },
+          })
+        );
+      } else if (msg.method === "tools/call") {
+        const toolName = msg.params?.name;
+        const toolArgs = msg.params?.arguments || {};
+        onEvent({ toolName, toolArgs });
+
+        const schemaErr = validateMockToolCall(tools, toolName, toolArgs);
+        if (schemaErr) {
+          ws.send(
+            JSON.stringify({
+              jsonrpc: "2.0",
+              id: msg.id,
+              result: { isError: true, content: [{ type: "text", text: schemaErr }] },
+            })
+          );
+          return;
+        }
+
+        if (toolName === "get_cells") {
+          getCellsCalls += 1;
+          if (failInitialGetCells && getCellsCalls === 1) {
+            ws.send(
+              JSON.stringify({
+                jsonrpc: "2.0",
+                id: msg.id,
+                result: { isError: true, content: [{ type: "text", text: "Temporary get_cells failure" }] },
+              })
+            );
+            return;
+          }
+          const payloadCells = omitSourceInGetCells
+            ? cells.map(({ id }) => ({ id }))
+            : cells;
+          ws.send(
+            JSON.stringify({
+              jsonrpc: "2.0",
+              id: msg.id,
+              result: {
+                content: [{ type: "text", text: JSON.stringify(payloadCells) }],
+              },
+            })
+          );
+        } else if (toolName === "add_code_cell") {
+          addedCounter += 1;
+          const newId = `temp-unassign-${addedCounter}`;
+          const rawIdx = toolArgs.cellIndex ?? toolArgs.cell_index ?? cells.length;
+          const idx = Math.min(cells.length, Math.max(0, Number(rawIdx)));
+          cells.splice(idx, 0, { id: newId, code: toolArgs.code });
+          ws.send(
+            JSON.stringify({
+              jsonrpc: "2.0",
+              id: msg.id,
+              result: {
+                content: [
+                  {
+                    type: "text",
+                    text: returnEmptyAddResult ? "{}" : JSON.stringify({ newCellId: newId }),
+                  },
+                ],
+              },
+            })
+          );
+        } else if (toolName === "run_code_cell") {
+          if (disconnectOnRun) {
+            // Simulate Colab runtime.unassign() killing the kernel & dropping WebSocket mid-call
+            ws.terminate();
+            return;
+          }
+          if (runCellResponse) {
+            ws.send(
+              JSON.stringify({
+                jsonrpc: "2.0",
+                id: msg.id,
+                result: runCellResponse,
+              })
+            );
+            return;
+          }
+          ws.send(
+            JSON.stringify({
+              jsonrpc: "2.0",
+              id: msg.id,
+              result: {
+                content: [
+                  {
+                    type: "text",
+                    text: "[ColabMCP] Releasing current Colab runtime via unassign()...\n[ColabMCP] Runtime unassign() completed.",
+                  },
+                ],
+              },
+            })
+          );
+        } else if (toolName === "delete_cell") {
+          const idx =
+            toolArgs.cellId !== undefined
+              ? cells.findIndex((c) => c.id === toolArgs.cellId)
+              : Number(toolArgs.cell_index ?? toolArgs.cellIndex ?? -1);
+          if (idx >= 0 && idx < cells.length) cells.splice(idx, 1);
+          ws.send(
+            JSON.stringify({
+              jsonrpc: "2.0",
+              id: msg.id,
+              result: { content: [{ type: "text", text: "{}" }] },
+            })
+          );
+        }
+      }
+    });
+
+    assert.equal(await bridge.waitForConnection(5000), true);
+    return { ws, cells };
+  }
+
+  // 2. Connected: release_colab_runtime is listed, inserts temp unassign() cell, executes it, and deletes it
+  const events1 = [];
+  const conn1 = await attachMockColab({ onEvent: (e) => events1.push(e) });
+
+  const connectedTools = (await mcpClient.listTools()).tools.map((tool) => tool.name);
+  assert.ok(connectedTools.includes(RELEASE_COLAB_RUNTIME_TOOL_NAME));
+
+  const res1 = await mcpClient.callTool({
+    name: RELEASE_COLAB_RUNTIME_TOOL_NAME,
+    arguments: { postUnassignDelayMs: 0 },
+  });
+  assert.equal(res1.isError, false);
+  assert.equal(res1.structuredContent.ok, true);
+  assert.equal(res1.structuredContent.released, true);
+  assert.equal(res1.structuredContent.reason, "unassigned");
+  assert.equal(res1.structuredContent.tempCellId, "temp-unassign-1");
+  assert.equal(res1.structuredContent.tempCellDeleted, true);
+  assert.equal(conn1.cells.length, 2, "Temporary cell should be deleted after unassign()");
+
+  const addCall1 = events1.find((e) => e.toolName === "add_code_cell");
+  assert.ok(addCall1);
+  assert.equal(addCall1.toolArgs.cellIndex, 2);
+  assert.equal(addCall1.toolArgs.language, "python");
+  assert.match(addCall1.toolArgs.code, /google\.colab.*runtime.*unassign\(\)/s);
+  assert.deepEqual(
+    events1.map((e) => e.toolName),
+    ["get_cells", "add_code_cell", "run_code_cell", "delete_cell"]
+  );
+
+  // 3. add_code_cell returns empty {} -> diffs get_cells before/after to find newly created cell ID
+  await bridge.disconnectActiveClient("reset for diff test");
+  const events2 = [];
+  const conn2 = await attachMockColab({
+    returnEmptyAddResult: true,
+    onEvent: (e) => events2.push(e),
+  });
+
+  const res2 = await mcpClient.callTool({
+    name: RELEASE_COLAB_RUNTIME_TOOL_NAME,
+    arguments: { postUnassignDelayMs: 0 },
+  });
+  assert.equal(res2.isError, false);
+  assert.equal(res2.structuredContent.ok, true);
+  assert.equal(res2.structuredContent.released, true);
+  assert.equal(res2.structuredContent.tempCellId, "temp-unassign-1");
+  assert.equal(res2.structuredContent.tempCellDeleted, true);
+  assert.equal(conn2.cells.length, 2);
+  assert.deepEqual(
+    events2.map((e) => e.toolName),
+    ["get_cells", "add_code_cell", "get_cells", "run_code_cell", "delete_cell"]
+  );
+
+  // 4. Kernel/WebSocket disconnect during run_code_cell is treated as released: true without throwing
+  await bridge.disconnectActiveClient("reset for disconnect test");
+  await attachMockColab({ disconnectOnRun: true });
+
+  const res3 = await mcpClient.callTool({
+    name: RELEASE_COLAB_RUNTIME_TOOL_NAME,
+    arguments: { postUnassignDelayMs: 0 },
+  });
+  assert.equal(res3.isError, false);
+  assert.equal(res3.structuredContent.ok, true);
+  assert.equal(res3.structuredContent.released, true);
+  assert.equal(res3.structuredContent.reason, "kernel_disconnected");
+
+  // 5a. P0 regression: initial get_cells fails + add_code_cell returns {} + after get_cells HAS code marker
+  // -> matches ONLY the newly inserted temp cell by unique marker, runs it, and deletes ONLY it
+  await bridge.disconnectActiveClient("reset for marker match test");
+  const events5a = [];
+  const conn5a = await attachMockColab({
+    returnEmptyAddResult: true,
+    failInitialGetCells: true,
+    omitSourceInGetCells: false,
+    onEvent: (e) => events5a.push(e),
+  });
+  const res5a = await mcpClient.callTool({
+    name: RELEASE_COLAB_RUNTIME_TOOL_NAME,
+    arguments: { postUnassignDelayMs: 0 },
+  });
+  assert.equal(res5a.isError, false);
+  assert.equal(res5a.structuredContent.released, true);
+  assert.equal(res5a.structuredContent.tempCellId, "temp-unassign-1");
+  assert.equal(res5a.structuredContent.tempCellDeleted, true);
+  assert.deepEqual(
+    conn5a.cells.map((c) => c.id),
+    ["cell-0-intro", "cell-1-params"],
+    "Existing user cells must remain completely untouched"
+  );
+  const run5a = events5a.find((e) => e.toolName === "run_code_cell");
+  assert.equal(run5a?.toolArgs?.cellId, "temp-unassign-1");
+
+  // 5b. P0 regression: initial get_cells fails + add_code_cell returns {} + after get_cells has NO marker match
+  // -> MUST abort with missing_cell_id and NEVER run or delete any existing user cell!
+  await bridge.disconnectActiveClient("reset for missing_cell_id safety test");
+  const events5b = [];
+  const conn5b = await attachMockColab({
+    returnEmptyAddResult: true,
+    failInitialGetCells: true,
+    omitSourceInGetCells: true,
+    onEvent: (e) => events5b.push(e),
+  });
+  const res5b = await mcpClient.callTool({
+    name: RELEASE_COLAB_RUNTIME_TOOL_NAME,
+    arguments: { postUnassignDelayMs: 0 },
+  });
+  assert.equal(res5b.isError, true);
+  assert.equal(res5b.structuredContent.released, false);
+  assert.equal(res5b.structuredContent.reason, "missing_cell_id");
+  assert.equal(events5b.some((e) => e.toolName === "run_code_cell"), false, "Must NEVER run an unverified cell");
+  assert.equal(events5b.some((e) => e.toolName === "delete_cell"), false, "Must NEVER delete an unverified cell");
+  assert.ok(conn5b.cells.some((c) => c.id === "cell-0-intro"));
+  assert.ok(conn5b.cells.some((c) => c.id === "cell-1-params"));
+
+  // 6. P1 false-positive disconnect error guards: busy / connect-failed / unassign skipped/error must return released: false
+  await bridge.disconnectActiveClient("reset for busy error test");
+  const connBusy = await attachMockColab({
+    runCellResponse: {
+      isError: true,
+      content: [{ type: "text", text: "Cannot execute cell: kernel is busy" }],
+    },
+  });
+  const resBusy = await mcpClient.callTool({
+    name: RELEASE_COLAB_RUNTIME_TOOL_NAME,
+    arguments: { postUnassignDelayMs: 0 },
+  });
+  assert.equal(resBusy.isError, true);
+  assert.equal(resBusy.structuredContent.released, false);
+  assert.equal(resBusy.structuredContent.reason, "run_error");
+  assert.equal(resBusy.structuredContent.tempCellDeleted, true);
+  assert.equal(connBusy.cells.length, 2);
+
+  await bridge.disconnectActiveClient("reset for failed-to-connect error test");
+  await attachMockColab({
+    runCellResponse: {
+      isError: true,
+      content: [{ type: "text", text: "Failed to establish connection to runtime" }],
+    },
+  });
+  const resConnFail = await mcpClient.callTool({
+    name: RELEASE_COLAB_RUNTIME_TOOL_NAME,
+    arguments: { postUnassignDelayMs: 0 },
+  });
+  assert.equal(resConnFail.isError, true);
+  assert.equal(resConnFail.structuredContent.released, false);
+  assert.equal(resConnFail.structuredContent.reason, "run_error");
+
+  await bridge.disconnectActiveClient("reset for unassign skipped/error test");
+  await attachMockColab({
+    runCellResponse: {
+      isError: false,
+      content: [{ type: "text", text: "[ColabMCP] Runtime unassign() skipped/error: no colab" }],
+    },
+  });
+  const tSkipStart = Date.now();
+  const resSkipped = await mcpClient.callTool({
+    name: RELEASE_COLAB_RUNTIME_TOOL_NAME,
+    arguments: { postUnassignDelayMs: 120 },
+  });
+  const skipElapsedMs = Date.now() - tSkipStart;
+  assert.equal(resSkipped.isError, true);
+  assert.equal(resSkipped.structuredContent.released, false);
+  assert.equal(resSkipped.structuredContent.reason, "unassign_exception");
+  assert.ok(skipElapsedMs < 100, `postUnassignDelayMs must NOT wait when released is false (took ${skipElapsedMs}ms)`);
+
+  // 7. postUnassignDelayMs > 0 waits when released: true
+  await bridge.disconnectActiveClient("reset for postUnassignDelayMs test");
+  await attachMockColab();
+  const tDelayStart = Date.now();
+  const resDelay = await mcpClient.callTool({
+    name: RELEASE_COLAB_RUNTIME_TOOL_NAME,
+    arguments: { postUnassignDelayMs: 70 },
+  });
+  const delayElapsedMs = Date.now() - tDelayStart;
+  assert.equal(resDelay.structuredContent.released, true);
+  assert.ok(delayElapsedMs >= 55, `Expected postUnassignDelayMs wait >= 55ms, got ${delayElapsedMs}ms`);
+
+  // 8. P2 snake_case cell_index schema support
+  await bridge.disconnectActiveClient("reset for snake_case cell_index test");
+  const snakeEvents = [];
+  const snakeTools = [
+    {
+      name: "get_cells",
+      inputSchema: { type: "object", additionalProperties: false, properties: {} },
+    },
+    {
+      name: "add_code_cell",
+      inputSchema: {
+        type: "object",
+        additionalProperties: false,
+        properties: { cell_index: { type: "integer" }, code: { type: "string" } },
+        required: ["cell_index", "code"],
+      },
+    },
+    {
+      name: "run_code_cell",
+      inputSchema: {
+        type: "object",
+        additionalProperties: false,
+        properties: { cell_index: { type: "integer" } },
+        required: ["cell_index"],
+      },
+    },
+    {
+      name: "delete_cell",
+      inputSchema: {
+        type: "object",
+        additionalProperties: false,
+        properties: { cell_index: { type: "integer" } },
+        required: ["cell_index"],
+      },
+    },
+  ];
+  const connSnake = await attachMockColab({
+    returnEmptyAddResult: true,
+    customTools: snakeTools,
+    onEvent: (e) => snakeEvents.push(e),
+  });
+  const resSnake = await mcpClient.callTool({
+    name: RELEASE_COLAB_RUNTIME_TOOL_NAME,
+    arguments: { postUnassignDelayMs: 0 },
+  });
+  assert.equal(resSnake.isError, false);
+  assert.equal(resSnake.structuredContent.released, true);
+  assert.equal(connSnake.cells.length, 2);
+  assert.equal(snakeEvents.find((e) => e.toolName === "add_code_cell")?.toolArgs?.cell_index, 2);
+  assert.equal(snakeEvents.find((e) => e.toolName === "run_code_cell")?.toolArgs?.cell_index, 2);
+  assert.equal(snakeEvents.find((e) => e.toolName === "delete_cell")?.toolArgs?.cell_index, 2);
+});
+
+test("open_colab_browser_connection(force_reconnect: true) releases current runtime before switching, cancels in-flight async tasks first, honors release_current_runtime: false, and tolerates timeouts/unsupported tools", async (t) => {
+  const timeline = [];
+  const sockets = [];
+  let sessionCounter = 0;
+  let nextSessionMode = "normal"; // "normal" | "timeout_run" | "no_add_cell"
+
+  const { server, bridge } = createColabMcpServer({
+    host: "127.0.0.1",
+    connectionTimeoutMs: 5000,
+    releaseTimeoutMs: 500,
+    postUnassignDelayMs: 0,
+    openBrowser: (url) => {
+      sessionCounter += 1;
+      const sid = sessionCounter;
+      const mode = nextSessionMode;
+      const tools = createMockColabRemoteTools({
+        includeAddCell: mode !== "no_add_cell",
+      });
+      timeline.push(`open_browser:${sid}`);
+
+      const hash = new URL(url).hash.replace(/^#/, "");
+      const params = new URLSearchParams(hash);
+      const token = params.get("mcpProxyToken");
+      const port = params.get("mcpProxyPort");
+
+      const ws = new WebSocket(
+        `ws://127.0.0.1:${port}/?access_token=${encodeURIComponent(token)}`,
+        ["mcp"],
+        { headers: { Origin: "https://colab.research.google.com" } }
+      );
+      sockets.push(ws);
+
+      ws.once("close", () => {
+        timeline.push(`ws_closed:${sid}`);
+      });
+
+      ws.on("message", (raw) => {
+        const msg = JSON.parse(raw.toString("utf8"));
+        if (msg.method === "initialize") {
+          ws.send(
+            JSON.stringify({
+              jsonrpc: "2.0",
+              id: msg.id,
+              result: {
+                protocolVersion: msg.params?.protocolVersion || "2024-11-05",
+                capabilities: { tools: {} },
+                serverInfo: { name: `mock-colab-${sid}`, version: "1.0.0" },
+              },
+            })
+          );
+        } else if (msg.method === "tools/list") {
+          ws.send(
+            JSON.stringify({
+              jsonrpc: "2.0",
+              id: msg.id,
+              result: { tools },
+            })
+          );
+        } else if (msg.method === "tools/call") {
+          const toolName = msg.params?.name;
+          const toolArgs = msg.params?.arguments || {};
+          const schemaErr = validateMockToolCall(tools, toolName, toolArgs);
+          if (schemaErr) {
+            ws.send(
+              JSON.stringify({
+                jsonrpc: "2.0",
+                id: msg.id,
+                result: { isError: true, content: [{ type: "text", text: schemaErr }] },
+              })
+            );
+            return;
+          }
+          if (toolName === "get_cells") {
+            ws.send(
+              JSON.stringify({
+                jsonrpc: "2.0",
+                id: msg.id,
+                result: { content: [{ type: "text", text: JSON.stringify([{ id: "cell-1-params" }]) }] },
+              })
+            );
+          } else if (toolName === "add_code_cell") {
+            timeline.push(`add_unassign_cell:${sid}`);
+            ws.send(
+              JSON.stringify({
+                jsonrpc: "2.0",
+                id: msg.id,
+                result: { content: [{ type: "text", text: JSON.stringify({ newCellId: `unassign-${sid}` }) }] },
+              })
+            );
+          } else if (toolName === "run_code_cell") {
+            if (toolArgs.cellId === "cell-long-running") {
+              // Simulates an in-flight async cell that never finishes before GPU switch
+              return;
+            }
+            timeline.push(`run_unassign_cell:${sid}`);
+            if (mode === "timeout_run") {
+              // Intentionally hang until releaseTimeoutMs expires
+              return;
+            }
+            ws.send(
+              JSON.stringify({
+                jsonrpc: "2.0",
+                id: msg.id,
+                result: {
+                  content: [{ type: "text", text: "[ColabMCP] Runtime unassign() completed." }],
+                },
+              })
+            );
+          } else if (toolName === "delete_cell") {
+            timeline.push(`delete_unassign_cell:${sid}`);
+            ws.send(
+              JSON.stringify({
+                jsonrpc: "2.0",
+                id: msg.id,
+                result: { content: [{ type: "text", text: "{}" }] },
+              })
+            );
+          }
+        }
+      });
+    },
+  });
+
+  await bridge.start();
+  const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+  await server.connect(serverTransport);
+  const mcpClient = new Client({ name: "force-reconnect-release-test", version: "1.0.0" });
+  await mcpClient.connect(clientTransport);
+
+  t.after(async () => {
+    for (const s of sockets) {
+      try { s.close(); } catch {}
+    }
+    await mcpClient.close().catch(() => {});
+    await server.close().catch(() => {});
+    await bridge.close().catch(() => {});
+  });
+
+  // Connect session 1 (e.g. A100 downgraded to T4)
+  const s1 = await mcpClient.callTool({
+    name: OPEN_COLAB_TOOL_NAME,
+    arguments: { gpu_type: "A100" },
+  });
+  assert.equal(s1.structuredContent.result, true);
+  assert.equal(s1.structuredContent.gpuType, "A100");
+
+  // Start an in-flight async cell task on session 1 with a --wait listener to verify force_reconnect fails it cleanly first
+  const asyncRes = await mcpClient.callTool({
+    name: RUN_CELL_ASYNC_TOOL_NAME,
+    arguments: {
+      cellId: "cell-long-running",
+      watchOutputPattern: "NEVER_MATCHES",
+      initialWaitMs: 20,
+      pollIntervalMs: 200,
+    },
+  });
+  const asyncData = JSON.parse(asyncRes.content[0].text);
+  assert.equal(asyncData.status, "running");
+
+  const asyncWaitPromise = new Promise((resolve, reject) => {
+    http
+      .get(asyncData.waitUrl, (res) => {
+        const chunks = [];
+        res.on("data", (c) => chunks.push(c));
+        res.on("end", () => {
+          timeline.push("async_wait_resolved");
+          resolve(JSON.parse(Buffer.concat(chunks).toString("utf8")));
+        });
+      })
+      .on("error", reject);
+  });
+
+  // 5. Switch to G4 with force_reconnect: true -> MUST fail async task, unassign() session 1 BEFORE disconnecting & opening session 2
+  const s2 = await mcpClient.callTool({
+    name: OPEN_COLAB_TOOL_NAME,
+    arguments: { gpu_type: "G4", force_reconnect: true },
+  });
+  assert.equal(s2.structuredContent.result, true);
+  assert.equal(s2.structuredContent.gpuType, "G4");
+  assert.equal(s2.structuredContent.previousRuntimeReleased, true);
+  assert.equal(s2.structuredContent.previousRuntimeReleaseReason, "unassigned");
+
+  const asyncOutcome = await asyncWaitPromise;
+  assert.equal(asyncOutcome.status, "failed");
+  assert.equal(asyncOutcome.error, "Switching Colab GPU notebook");
+
+  const queriedTask = await mcpClient.callTool({
+    name: GET_ASYNC_CELL_TASK_TOOL_NAME,
+    arguments: { taskId: asyncData.taskId },
+  });
+  assert.equal(queriedTask.structuredContent.status, "failed");
+  assert.equal(queriedTask.structuredContent.error, "Switching Colab GPU notebook");
+
+  const idxAdd1 = timeline.indexOf("add_unassign_cell:1");
+  const idxRun1 = timeline.indexOf("run_unassign_cell:1");
+  const idxDel1 = timeline.indexOf("delete_unassign_cell:1");
+  const idxOpen2 = timeline.indexOf("open_browser:2");
+  assert.ok(idxAdd1 >= 0 && idxRun1 > idxAdd1 && idxDel1 > idxRun1, `Unexpected release sequence: ${timeline.join(", ")}`);
+  assert.ok(idxDel1 < idxOpen2, `unassign() must finish before opening next notebook: ${timeline.join(", ")}`);
+
+  // 6. Switch to L4 with release_current_runtime: false -> skips unassign() on session 2
+  nextSessionMode = "timeout_run"; // session 3 will hang on run_code_cell when later switched away from
+  const s3 = await mcpClient.callTool({
+    name: OPEN_COLAB_TOOL_NAME,
+    arguments: { gpu_type: "L4", force_reconnect: true, release_current_runtime: false },
+  });
+  assert.equal(s3.structuredContent.result, true);
+  assert.equal(s3.structuredContent.gpuType, "L4");
+  assert.equal(s3.structuredContent.previousRuntimeReleased, false);
+  assert.equal(s3.structuredContent.previousRuntimeReleaseReason, undefined);
+  assert.equal(timeline.includes("add_unassign_cell:2"), false, "release_current_runtime: false must skip unassign()");
+  assert.equal(timeline.includes("run_unassign_cell:2"), false);
+
+  // 7a. Switch away from session 3 where run_code_cell times out -> still disconnects & opens session 4
+  nextSessionMode = "no_add_cell"; // session 4 lacks add_code_cell
+  const s4 = await mcpClient.callTool({
+    name: OPEN_COLAB_TOOL_NAME,
+    arguments: { gpu_type: "T4", force_reconnect: true },
+  });
+  assert.equal(s4.structuredContent.result, true);
+  assert.equal(s4.structuredContent.gpuType, "T4");
+  assert.equal(s4.structuredContent.previousRuntimeReleased, false);
+  assert.equal(s4.structuredContent.previousRuntimeReleaseReason, "timeout");
+  assert.ok(timeline.includes("run_unassign_cell:3"));
+  assert.ok(timeline.includes("open_browser:4"));
+
+  // 7b. Switch away from session 4 where remote tools lack add_code_cell -> still disconnects & opens session 5
+  nextSessionMode = "normal";
+  const s5 = await mcpClient.callTool({
+    name: OPEN_COLAB_TOOL_NAME,
+    arguments: { gpu_type: "G4", force_reconnect: true },
+  });
+  assert.equal(s5.structuredContent.result, true);
+  assert.equal(s5.structuredContent.gpuType, "G4");
+  assert.equal(s5.structuredContent.previousRuntimeReleased, false);
+  assert.equal(s5.structuredContent.previousRuntimeReleaseReason, "unsupported_remote_tools");
+  assert.ok(timeline.includes("open_browser:5"));
 });
