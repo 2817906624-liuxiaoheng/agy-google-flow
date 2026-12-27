@@ -1369,7 +1369,7 @@ sel_rt = ns["select_acestep15_runtime_config"]
 t4_rt = sel_rt({"vramTotalGb": 15, "ccMajor": 7, "isT4": True})
 assert t4_rt["lm_model_path"] == "acestep-5Hz-lm-0.6B"
 assert t4_rt["lm_repo_id"] == "ACE-Step/acestep-5Hz-lm-0.6B"
-assert t4_rt["lm_dtype"] == "float16"
+assert t4_rt["lm_dtype"] == "bfloat16"
 assert t4_rt["lm_backend"] == "pt"
 assert t4_rt["offload_to_cpu"] is True
 
