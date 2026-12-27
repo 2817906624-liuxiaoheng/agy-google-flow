@@ -32,6 +32,7 @@ export const NODE_TYPES = /** @type {const} */ ([
   "bgm_gen",
   "video_upscale",
   "motion_transfer",
+  "minimax_h3_video",
   "sfx_gen",
   "tts_lipsync",
   "video_matting",
@@ -390,48 +391,92 @@ export const VideoUpscaleConfigSchema = z
     denoise: 0.3,
   });
 
-export const MotionTransferConfigSchema = z
+const MOTION_TRANSFER_DEFAULTS = Object.freeze({
+  engine: "wan22_animate",
+  prompt: "",
+  mode: "move",
+  resolution: "480p",
+  steps: 6,
+  stepsMode: "turbo",
+  useControlNet: false,
+  controlNetStrength: 0.8,
+  latentUpscale: false,
+  poseStrengthSpatial: 1.0,
+  poseStrengthTemporal: 1.0,
+  faceStrength: 1.0,
+  stylePreset: "general",
+  poseSmooth: true,
+  retargetPose: false,
+  maskExpandPx: 16,
+  useRelightLora: false,
+  autoSplit: true,
+  maxSegmentSec: 12,
+  segmentOverlapSec: 0.5,
+  sceneThreshold: 0.35,
+  preserveAudio: true,
+  precompress: true,
+  seed: null,
+});
+
+export const MotionTransferConfigSchema = z.preprocess(
+  (val) => {
+    if (val && typeof val === "object" && !Array.isArray(val) && val.engine === "minimax_h3") {
+      return {
+        ...val,
+        ...(val.maxSegmentSec === undefined ? { maxSegmentSec: 5 } : {}),
+        ...(val.segmentOverlapSec === undefined ? { segmentOverlapSec: 0 } : {}),
+      };
+    }
+    return val;
+  },
+  z
+    .object({
+      engine: z.enum(["wan22_animate", "steadydancer", "minimax_h3"]).default("wan22_animate"),
+      prompt: z.string().default(""),
+      mode: z.enum(["move", "mix"]).default("move"),
+      resolution: z.enum(["480p", "576p", "720p", "768p"]).default("480p"),
+      steps: z.number().int().min(4).max(50).default(6),
+      stepsMode: z.enum(["turbo", "refine"]).default("turbo"),
+      useControlNet: z.boolean().default(false),
+      controlNetStrength: z.number().min(0).max(2).default(0.8),
+      latentUpscale: z.boolean().default(false),
+      poseStrengthSpatial: z.number().min(0.1).max(2.0).default(1.0),
+      poseStrengthTemporal: z.number().min(0.1).max(2.0).default(1.0),
+      faceStrength: z.number().min(0).max(1.5).default(1.0),
+      stylePreset: z.enum(["general", "anime"]).default("general"),
+      poseSmooth: z.boolean().default(true),
+      retargetPose: z.boolean().default(false),
+      maskExpandPx: z.number().int().min(0).max(64).default(16),
+      useRelightLora: z.boolean().default(false),
+      autoSplit: z.boolean().default(true),
+      maxSegmentSec: z.number().min(4).max(15).default(12),
+      segmentOverlapSec: z.number().min(0).max(1.5).default(0.5),
+      sceneThreshold: z.number().min(0.1).max(0.8).default(0.35),
+      preserveAudio: z.boolean().default(true),
+      precompress: z.boolean().default(true),
+      seed: z.number().int().nullable().default(null),
+    })
+    .default(MOTION_TRANSFER_DEFAULTS)
+);
+
+export const MinimaxH3VideoConfigSchema = z
   .object({
-    engine: z.enum(["wan22_animate", "steadydancer"]).default("wan22_animate"),
-    prompt: z.string().default(""),
-    mode: z.enum(["move", "mix"]).default("move"),
-    resolution: z.enum(["480p", "720p"]).default("480p"),
-    steps: z.number().int().min(4).max(50).default(6),
-    poseStrengthSpatial: z.number().min(0.1).max(2.0).default(1.0),
-    poseStrengthTemporal: z.number().min(0.1).max(2.0).default(1.0),
-    faceStrength: z.number().min(0).max(1.5).default(1.0),
-    stylePreset: z.enum(["general", "anime"]).default("general"),
-    poseSmooth: z.boolean().default(true),
-    retargetPose: z.boolean().default(false),
-    maskExpandPx: z.number().int().min(0).max(64).default(16),
-    useRelightLora: z.boolean().default(false),
-    autoSplit: z.boolean().default(true),
-    maxSegmentSec: z.number().min(4).max(15).default(12),
-    segmentOverlapSec: z.number().min(0).max(1.5).default(0.5),
-    sceneThreshold: z.number().min(0.1).max(0.8).default(0.35),
-    preserveAudio: z.boolean().default(true),
+    mode: z.enum(["i2v", "flf2v", "r2v"]).default("r2v"),
+    prompt: z.string().max(4000).default(""),
+    resolution: z.enum(["480p", "576p", "768p"]).default("480p"),
+    durationSec: z.number().min(2).max(15).default(5),
+    stepsMode: z.enum(["turbo_4", "turbo_8", "native_20"]).default("turbo_4"),
+    latentUpscale: z.boolean().default(false),
     precompress: z.boolean().default(true),
     seed: z.number().int().nullable().default(null),
   })
   .default({
-    engine: "wan22_animate",
+    mode: "r2v",
     prompt: "",
-    mode: "move",
     resolution: "480p",
-    steps: 6,
-    poseStrengthSpatial: 1.0,
-    poseStrengthTemporal: 1.0,
-    faceStrength: 1.0,
-    stylePreset: "general",
-    poseSmooth: true,
-    retargetPose: false,
-    maskExpandPx: 16,
-    useRelightLora: false,
-    autoSplit: true,
-    maxSegmentSec: 12,
-    segmentOverlapSec: 0.5,
-    sceneThreshold: 0.35,
-    preserveAudio: true,
+    durationSec: 5,
+    stepsMode: "turbo_4",
+    latentUpscale: false,
     precompress: true,
     seed: null,
   });
@@ -520,6 +565,7 @@ export const WorkflowNodeSchema = z.discriminatedUnion("type", [
   makeNodeSchema("bgm_gen", BgmGenConfigSchema),
   makeNodeSchema("video_upscale", VideoUpscaleConfigSchema),
   makeNodeSchema("motion_transfer", MotionTransferConfigSchema),
+  makeNodeSchema("minimax_h3_video", MinimaxH3VideoConfigSchema),
   makeNodeSchema("sfx_gen", SfxGenConfigSchema),
   makeNodeSchema("tts_lipsync", TtsLipsyncConfigSchema),
   makeNodeSchema("video_matting", VideoMattingConfigSchema),
@@ -665,11 +711,25 @@ const STATIC_PORT_SPECS = Object.freeze({
   motion_transfer: {
     inputs: [
       { id: "character", type: "image", accepts: ["image", "images"], multiple: false },
-      { id: "auxCharacter", type: "image", accepts: ["image", "images"], multiple: false },
+      { id: "auxCharacter", type: "image", accepts: ["image", "images"], multiple: true },
       { id: "drivingVideo", type: "video", accepts: ["video"], multiple: false },
       { id: "mask", type: "video", accepts: ["video"], multiple: false },
     ],
     outputs: [{ id: "video", type: "video" }],
+  },
+  minimax_h3_video: {
+    inputs: [
+      { id: "prompt", type: "text", accepts: ["text"], multiple: false },
+      { id: "startFrame", type: "image", accepts: ["image", "images"], multiple: false },
+      { id: "endFrame", type: "image", accepts: ["image", "images"], multiple: false },
+      { id: "refImages", type: "images", accepts: ["image", "images"], multiple: true },
+      { id: "refVideo", type: "video", accepts: ["video"], multiple: false },
+      { id: "refAudio", type: "audio", accepts: ["audio"], multiple: false },
+    ],
+    outputs: [
+      { id: "video", type: "video" },
+      { id: "audio", type: "audio" },
+    ],
   },
   sfx_gen: {
     inputs: [
@@ -957,6 +1017,7 @@ export function validateWorkflowGraph(workflow) {
     "bgm_gen",
     "video_upscale",
     "motion_transfer",
+    "minimax_h3_video",
     "sfx_gen",
     "tts_lipsync",
     "video_matting",

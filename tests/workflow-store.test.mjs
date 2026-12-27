@@ -164,6 +164,7 @@ test("presets are immutable, valid DAGs without forbidden step labels, and can b
       "preset_character_multiscene",
       "preset_continuous_shot",
       "preset_mmd_motion_bgm",
+      "preset_minimax_h3_r2v",
     ]
   );
 

@@ -2387,6 +2387,19 @@ server.registerTool(
         `当前 GPU 显存为 ${health.vramTotalGb} GB（< 20 GB），动作复刻 (motion_transfer) 将自动降级轻量模式。`
       );
     }
+    if (
+      health.capabilities.includes("minimax_h3") &&
+      (health.minimaxH3HardwareOk === false ||
+        (health.vramTotalGb > 0 && health.vramTotalGb < 20))
+    ) {
+      const ramHint =
+        typeof health.systemRamGb === "number" && health.systemRamGb > 0
+          ? ` / ${health.systemRamGb} GB RAM`
+          : "";
+      warnings.push(
+        `当前硬件（${health.gpuName || "GPU"}，${health.vramTotalGb} GB VRAM${ramHint}）不满足 MiniMax-H3 (minimax_h3) 最低要求（需 ≥ 20 GB VRAM 且 ≥ 24 GB RAM，建议使用 L4 High-RAM / A100 / G4），否则将触发 GPU_VRAM_OR_RAM_INSUFFICIENT。`
+      );
+    }
 
     const capSummary = health.capabilities.length > 0 ? health.capabilities.join(", ") : "无";
     return {
@@ -2514,6 +2527,19 @@ server.registerTool(
       if (!cuGuardOk) {
         warnings.push(
           `本月预估 CU 已达上限（${Number(remoteLedger.estimatedCuUsed || 0).toFixed(2)} / ${monthlyCap} CU）。`
+        );
+      }
+      if (
+        health.capabilities.includes("minimax_h3") &&
+        (health.minimaxH3HardwareOk === false ||
+          (health.vramTotalGb > 0 && health.vramTotalGb < 20))
+      ) {
+        const ramHint =
+          typeof health.systemRamGb === "number" && health.systemRamGb > 0
+            ? ` / ${health.systemRamGb} GB RAM`
+            : "";
+        warnings.push(
+          `当前硬件（${health.gpuName || "GPU"}，${health.vramTotalGb} GB VRAM${ramHint}）不满足 MiniMax-H3 最低要求（需 ≥ 20 GB VRAM 且 ≥ 24 GB RAM，建议使用 L4 High-RAM / A100 / G4），否则将触发 GPU_VRAM_OR_RAM_INSUFFICIENT。`
         );
       }
     }

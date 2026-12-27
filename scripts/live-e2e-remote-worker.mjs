@@ -21,7 +21,7 @@ const PROFILE_TASKS = {
 };
 
 function printHelp() {
-  console.log(`Google Flow Studio v1.2.0 — Live Remote GPU Worker E2E Verification Harness
+  console.log(`Google Flow Studio v1.3.0 — Live Remote GPU Worker E2E Verification Harness
 
 Usage:
   node scripts/live-e2e-remote-worker.mjs --url <WORKER_URL> --token <TOKEN> [options]

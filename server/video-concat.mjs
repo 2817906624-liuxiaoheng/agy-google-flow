@@ -658,12 +658,22 @@ export async function precompressVideo({
   }
   fs.mkdirSync(path.dirname(resolvedOut), { recursive: true });
 
-  const normRes =
-    targetResolution === "720p" || targetResolution === "original" ? targetResolution : "480p";
+  const normRes = ["480p", "576p", "720p", "768p", "original"].includes(String(targetResolution || ""))
+    ? String(targetResolution)
+    : "480p";
   const effFps = Math.max(12, Math.min(60, Math.round(Number(maxFps) || 24)));
   const effCrf = Math.max(0, Math.min(51, Math.round(Number(crf ?? 23))));
 
-  const maxShortSide = normRes === "720p" ? 720 : normRes === "480p" ? 480 : null;
+  const maxShortSide =
+    normRes === "768p"
+      ? 768
+      : normRes === "720p"
+        ? 720
+        : normRes === "576p"
+          ? 576
+          : normRes === "480p"
+            ? 480
+            : null;
   const vfFilter = maxShortSide
     ? `scale='if(gt(min(iw,ih),${maxShortSide}),if(lt(iw,ih),${maxShortSide},-2),trunc(iw/2)*2)':'if(gt(min(iw,ih),${maxShortSide}),if(lt(iw,ih),-2,${maxShortSide}),trunc(ih/2)*2)',fps=${effFps}`
     : `scale=trunc(iw/2)*2:trunc(ih/2)*2,fps=${effFps}`;
@@ -1269,11 +1279,21 @@ export async function sliceVideoSegment({
   }
 
   fs.mkdirSync(path.dirname(resolvedOut), { recursive: true });
-  const normRes =
-    targetResolution === "720p" || targetResolution === "original" ? targetResolution : "480p";
+  const normRes = ["480p", "576p", "720p", "768p", "original"].includes(String(targetResolution || ""))
+    ? String(targetResolution)
+    : "480p";
   const effFps = Math.max(12, Math.min(60, Math.round(Number(maxFps) || 24)));
   const effCrf = Math.max(0, Math.min(51, Math.round(Number(crf ?? 22))));
-  const maxShortSide = normRes === "720p" ? 720 : normRes === "480p" ? 480 : null;
+  const maxShortSide =
+    normRes === "768p"
+      ? 768
+      : normRes === "720p"
+        ? 720
+        : normRes === "576p"
+          ? 576
+          : normRes === "480p"
+            ? 480
+            : null;
   const vfFilter = maxShortSide
     ? `scale='if(gt(min(iw,ih),${maxShortSide}),if(lt(iw,ih),${maxShortSide},-2),trunc(iw/2)*2)':'if(gt(min(iw,ih),${maxShortSide}),if(lt(iw,ih),-2,${maxShortSide}),trunc(ih/2)*2)',fps=${effFps}`
     : `scale=trunc(iw/2)*2:trunc(ih/2)*2,fps=${effFps}`;

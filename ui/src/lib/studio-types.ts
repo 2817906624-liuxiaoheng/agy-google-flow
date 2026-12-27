@@ -61,6 +61,8 @@ export interface RemoteHealthSnapshot {
   idleRemainingSec?: number;
   maxSessionSec?: number;
   capabilities?: string[];
+  minimaxH3HardwareOk?: boolean;
+  systemRamGb?: number;
   activeJobId?: string | null;
 }
 

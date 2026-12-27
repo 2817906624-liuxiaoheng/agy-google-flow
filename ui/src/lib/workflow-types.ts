@@ -28,7 +28,8 @@ export type WorkflowNodeType =
   | "motion_transfer"
   | "sfx_gen"
   | "tts_lipsync"
-  | "video_matting";
+  | "video_matting"
+  | "minimax_h3_video";
 
 export type WorkflowRunStatus =
   | "queued"
@@ -168,14 +169,15 @@ export interface VideoInputNodeConfig {
   placeholderFilename?: string;
 }
 
-export type MotionTransferEngine = "wan22_animate" | "steadydancer";
+export type MotionTransferEngine = "wan22_animate" | "steadydancer" | "minimax_h3";
 
 export interface MotionTransferNodeConfig {
   engine?: MotionTransferEngine;
   prompt?: string;
   mode: "move" | "mix";
-  resolution: "480p" | "720p";
+  resolution: "480p" | "576p" | "720p" | "768p";
   steps: number;
+  stepsMode?: "turbo" | "refine";
   poseStrengthSpatial?: number;
   poseStrengthTemporal?: number;
   faceStrength?: number;
@@ -184,11 +186,29 @@ export interface MotionTransferNodeConfig {
   retargetPose?: boolean;
   maskExpandPx?: number;
   useRelightLora?: boolean;
+  useControlNet?: boolean;
+  controlNetStrength?: number;
+  latentUpscale?: boolean;
   autoSplit?: boolean;
   maxSegmentSec?: number;
   segmentOverlapSec?: number;
   sceneThreshold?: number;
   preserveAudio?: boolean;
+  precompress: boolean;
+  seed: number | null;
+}
+
+export type MinimaxH3VideoMode = "i2v" | "flf2v" | "r2v";
+export type MinimaxH3StepsMode = "turbo_4" | "turbo_8" | "native_20";
+export type MinimaxH3Resolution = "480p" | "576p" | "768p";
+
+export interface MinimaxH3VideoNodeConfig {
+  mode: MinimaxH3VideoMode;
+  prompt: string;
+  resolution: MinimaxH3Resolution;
+  durationSec: number;
+  stepsMode: MinimaxH3StepsMode;
+  latentUpscale: boolean;
   precompress: boolean;
   seed: number | null;
 }
@@ -232,7 +252,8 @@ export type WorkflowNodeConfig =
   | MotionTransferNodeConfig
   | SfxGenNodeConfig
   | TtsLipsyncNodeConfig
-  | VideoMattingNodeConfig;
+  | VideoMattingNodeConfig
+  | MinimaxH3VideoNodeConfig;
 
 export interface WorkflowNodeData extends Record<string, unknown> {
   label?: string;

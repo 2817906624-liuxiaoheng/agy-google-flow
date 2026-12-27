@@ -42,10 +42,43 @@ const REMOTE_NODE_TYPES = new Set([
   "bgm_gen",
   "video_upscale",
   "motion_transfer",
+  "minimax_h3_video",
   "sfx_gen",
   "tts_lipsync",
   "video_matting",
 ]);
+
+const MINIMAX_H3_MOTION_GUARDRAIL =
+  "Strictly replicate the exact choreography, dance rhythm, body orientation, limb amplitude, and camera framing of <Video 1> using the character identity from the reference image(s). Do not invent extra freestyle movements, camera cuts, or background alterations.";
+
+export function getRequiredCapabilityForNode(node) {
+  if (!node || typeof node !== "object") return "";
+  const type = String(node.type || "");
+  const engine = node.data?.config?.engine ?? node.config?.engine;
+  if (type === "minimax_h3_video" || (type === "motion_transfer" && engine === "minimax_h3")) {
+    return "minimax_h3";
+  }
+  return type;
+}
+
+export function alignMinimaxH3FrameCount(durationSec, fps = 24, maxFrames = null) {
+  const dur = Number.isFinite(Number(durationSec)) ? Math.max(0.25, Number(durationSec)) : 5;
+  const effFps = Number.isFinite(Number(fps)) && Number(fps) > 0 ? Number(fps) : 24;
+  const rawFrames = Math.max(5, Math.round(dur * effFps));
+  let k = Math.max(0, Math.round((rawFrames - 5) / 17));
+  let aligned = 5 + 17 * k;
+  const cap =
+    Number.isFinite(Number(maxFrames)) && Number(maxFrames) >= 5
+      ? Number(maxFrames)
+      : dur <= 5.17
+        ? 124
+        : 362;
+  while (aligned > cap && k > 0) {
+    k -= 1;
+    aligned = 5 + 17 * k;
+  }
+  return Math.max(5, aligned);
+}
 const WAIT_STOP_STATUSES = new Set([
   "completed",
   "failed",
@@ -153,21 +186,34 @@ function assertValidLocalFile(rawPath, label, allowedExts = null) {
 }
 
 function resolveRemoteArtifactExt(taskType, outputMeta, kind = "primary") {
-  const rawName = kind === "mask" ? outputMeta?.maskFilename : outputMeta?.filename;
+  const rawName =
+    kind === "mask"
+      ? outputMeta?.maskFilename
+      : kind === "audio"
+        ? outputMeta?.audioFilename
+        : outputMeta?.filename;
   if (typeof rawName === "string" && rawName.trim()) {
     const ext = path.extname(rawName.trim()).toLowerCase();
     if (ALLOWED_REMOTE_ARTIFACT_EXTS.has(ext)) {
       return ext;
     }
   }
-  const rawMime = kind === "mask" ? outputMeta?.maskMimeType : outputMeta?.mimeType;
+  const rawMime =
+    kind === "mask"
+      ? outputMeta?.maskMimeType
+      : kind === "audio"
+        ? outputMeta?.audioMimeType
+        : outputMeta?.mimeType;
   if (typeof rawMime === "string" && rawMime.trim()) {
     const mime = rawMime.split(";")[0].trim().toLowerCase();
     if (REMOTE_EXT_BY_MIME[mime]) {
       return REMOTE_EXT_BY_MIME[mime];
     }
   }
-  return taskType === "bgm_gen" || taskType === "sfx_gen" ? ".wav" : ".mp4";
+  if (kind === "audio" || taskType === "bgm_gen" || taskType === "sfx_gen") {
+    return ".wav";
+  }
+  return ".mp4";
 }
 
 function sha256Json(value) {
@@ -213,6 +259,56 @@ function canonicalizeConfigForFingerprint(nodeType, rawConfig, { hasWiredBgm = f
       cfg.interpolator = cfg.interpolator === "minterpolate" ? "minterpolate" : "rife";
     }
   } else if (nodeType === "motion_transfer") {
+    if (cfg.engine === "minimax_h3") {
+      const resolution = ["480p", "576p", "720p", "768p"].includes(String(cfg.resolution || ""))
+        ? String(cfg.resolution)
+        : "480p";
+      const stepsMode = cfg.stepsMode === "refine" ? "refine" : "turbo";
+      const useControlNet = Boolean(cfg.useControlNet);
+      const rawCnStr = cfg.controlNetStrength;
+      const controlNetStrength =
+        rawCnStr !== null && rawCnStr !== undefined && rawCnStr !== "" && Number.isFinite(Number(rawCnStr))
+          ? Math.max(0, Math.min(2, Math.round(Number(rawCnStr) * 100) / 100))
+          : 0.8;
+      const autoSplit = cfg.autoSplit !== false;
+      const rawMaxSeg = cfg.maxSegmentSec;
+      const maxSegmentSec =
+        rawMaxSeg !== null && rawMaxSeg !== undefined && rawMaxSeg !== "" && Number.isFinite(Number(rawMaxSeg))
+          ? Math.max(4, Math.min(15, Math.round(Number(rawMaxSeg) * 10) / 10))
+          : 5;
+      const rawOverlap = cfg.segmentOverlapSec;
+      const segmentOverlapSec =
+        rawOverlap !== null && rawOverlap !== undefined && rawOverlap !== "" && Number.isFinite(Number(rawOverlap))
+          ? Math.max(0, Math.min(1.5, Math.round(Number(rawOverlap) * 100) / 100))
+          : 0;
+      const rawThr = cfg.sceneThreshold;
+      const sceneThreshold =
+        rawThr !== null && rawThr !== undefined && rawThr !== "" && Number.isFinite(Number(rawThr))
+          ? Math.max(0.1, Math.min(0.8, Math.round(Number(rawThr) * 100) / 100))
+          : 0.35;
+      return {
+        engine: "minimax_h3",
+        prompt: String(cfg.prompt || "").trim(),
+        resolution,
+        stepsMode,
+        useControlNet,
+        ...(useControlNet ? { controlNetStrength } : {}),
+        latentUpscale: Boolean(cfg.latentUpscale),
+        autoSplit,
+        ...(autoSplit ? { maxSegmentSec, segmentOverlapSec, sceneThreshold } : {}),
+        preserveAudio: cfg.preserveAudio !== false,
+        precompress: cfg.precompress !== false,
+        seed: cfg.seed ?? null,
+      };
+    }
+
+    // Strip MiniMax-H3-only fields so wan22_animate / steadydancer fingerprints stay 100% unchanged
+    delete cfg.stepsMode;
+    delete cfg.useControlNet;
+    delete cfg.controlNetStrength;
+    delete cfg.latentUpscale;
+    cfg.resolution = cfg.resolution === "720p" || cfg.resolution === "768p" ? "720p" : "480p";
+
     // Keep cache fingerprint 100% backward-compatible with pre-engine wan22_animate runs
     const engine = cfg.engine === "steadydancer" ? "steadydancer" : "wan22_animate";
     if (engine === "wan22_animate") {
@@ -321,6 +417,31 @@ function canonicalizeConfigForFingerprint(nodeType, rawConfig, { hasWiredBgm = f
     } else {
       cfg.preserveAudio = false;
     }
+  } else if (nodeType === "minimax_h3_video") {
+    const mode = ["i2v", "flf2v", "r2v"].includes(String(cfg.mode || ""))
+      ? String(cfg.mode)
+      : "r2v";
+    const resolution = ["480p", "576p", "768p"].includes(String(cfg.resolution || ""))
+      ? String(cfg.resolution)
+      : "480p";
+    const rawDur = cfg.durationSec;
+    const durationSec =
+      rawDur !== null && rawDur !== undefined && rawDur !== "" && Number.isFinite(Number(rawDur))
+        ? Math.max(2, Math.min(15, Math.round(Number(rawDur) * 10) / 10))
+        : 5;
+    const stepsMode = ["turbo_4", "turbo_8", "native_20"].includes(String(cfg.stepsMode || ""))
+      ? String(cfg.stepsMode)
+      : "turbo_4";
+    return {
+      mode,
+      prompt: String(cfg.prompt || "").trim(),
+      resolution,
+      durationSec,
+      stepsMode,
+      latentUpscale: Boolean(cfg.latentUpscale),
+      precompress: cfg.precompress !== false,
+      seed: cfg.seed ?? null,
+    };
   }
   return cfg;
 }
@@ -382,6 +503,10 @@ function getOutputFilePaths(nodeType, outputs) {
     case "video_matting":
       pushStr(outputs.video);
       pushStr(outputs.mask);
+      break;
+    case "minimax_h3_video":
+      pushStr(outputs.video);
+      pushStr(outputs.audio);
       break;
     case "bgm_gen":
     case "sfx_gen":
@@ -658,11 +783,30 @@ export class FlowWorkflowRunner {
 
   _computeNodeFingerprint(node, workflow, resolvedOutputs, resolvedFingerprints) {
     const rawIncoming = collectIncomingEdgesForNode(workflow.edges, node.id);
-    const incoming =
+    let incoming = rawIncoming;
+    if (
       node.type === "motion_transfer" &&
-      (node.data?.config?.engine === "steadydancer" || node.data?.config?.mode !== "mix")
-        ? rawIncoming.filter((edge) => edge.targetHandle !== "mask")
-        : rawIncoming;
+      (node.data?.config?.engine === "steadydancer" ||
+        node.data?.config?.engine === "minimax_h3" ||
+        node.data?.config?.mode !== "mix")
+    ) {
+      incoming = rawIncoming.filter((edge) => edge.targetHandle !== "mask");
+    } else if (node.type === "minimax_h3_video") {
+      const h3Mode = String(node.data?.config?.mode || "r2v");
+      if (h3Mode === "i2v") {
+        incoming = rawIncoming.filter(
+          (edge) => !["endFrame", "refImages", "refVideo", "refAudio"].includes(edge.targetHandle)
+        );
+      } else if (h3Mode === "flf2v") {
+        incoming = rawIncoming.filter(
+          (edge) => !["refImages", "refVideo", "refAudio"].includes(edge.targetHandle)
+        );
+      } else if (h3Mode === "r2v") {
+        incoming = rawIncoming.filter(
+          (edge) => !["startFrame", "endFrame"].includes(edge.targetHandle)
+        );
+      }
+    }
     const inputBindings = incoming.map((edge) => {
       const upstreamOut = resolvedOutputs.get(edge.source);
       const val = readPortValue(upstreamOut, edge.sourceHandle);
@@ -1062,6 +1206,7 @@ export class FlowWorkflowRunner {
         node,
         cfg,
         getSingleInput,
+        getMultiImagesInput,
         run,
         signal,
         activeEntry,
@@ -1277,6 +1422,7 @@ export class FlowWorkflowRunner {
     node,
     cfg,
     getSingleInput,
+    getMultiImagesInput,
     run,
     signal,
     activeEntry,
@@ -1291,18 +1437,19 @@ export class FlowWorkflowRunner {
     }
 
     const taskType = node.type;
+    const requiredCapability = getRequiredCapabilityForNode(node);
     const files = {};
     let params = {};
     let mtMeta = null;
 
     const buildWaitingWorkerResult = (reasonCode, reasonMessage) => {
-      const requiredSet = new Set([taskType]);
+      const requiredSet = new Set([requiredCapability]);
       if (graph?.nodeMap && Array.isArray(executionOrder) && executionOrder.length > 0) {
         const startIdx = Math.max(0, executionOrder.indexOf(node.id));
         for (let i = startIdx; i < executionOrder.length; i += 1) {
           const n = graph.nodeMap.get(executionOrder[i]);
           if (n && REMOTE_NODE_TYPES.has(n.type)) {
-            requiredSet.add(n.type);
+            requiredSet.add(getRequiredCapabilityForNode(n));
           }
         }
       }
@@ -1311,13 +1458,23 @@ export class FlowWorkflowRunner {
       const allowedGpus = Array.isArray(settings.remoteWorkerAllowedGpus)
         ? settings.remoteWorkerAllowedGpus
         : ["L4", "T4"];
-      const colabFallbackCandidates = buildColabFallbackCandidates(
+      let colabFallbackCandidates = buildColabFallbackCandidates(
         allowedGpus,
         configuredColabUrl,
         DEFAULT_COLAB_GPU_PRIORITY
       );
+      let effectiveReason = reasonMessage;
+      if (requiredSet.has("minimax_h3")) {
+        colabFallbackCandidates = colabFallbackCandidates.filter(
+          (cand) => String(cand?.gpuType || "").trim().toUpperCase() !== "T4"
+        );
+        if (colabFallbackCandidates.length === 0) {
+          effectiveReason = `${reasonMessage ? `${reasonMessage} ` : ""}当前允许的 GPU 列表仅含 T4，无法运行 MiniMax-H3（需 ≥ 20 GB VRAM 与 ≥ 24 GB RAM），请在设置中允许 L4 / A100 / G4。`;
+        }
+      }
       const primaryNotebookUrl =
-        colabFallbackCandidates[0]?.notebookUrl || configuredColabUrl || "";
+        colabFallbackCandidates[0]?.notebookUrl ||
+        (requiredSet.has("minimax_h3") ? "" : configuredColabUrl || "");
       const prevOut =
         nodeStates?.[node.id]?.outputs && typeof nodeStates[node.id].outputs === "object"
           ? nodeStates[node.id].outputs
@@ -1352,7 +1509,7 @@ export class FlowWorkflowRunner {
           taskType,
           requiredCapabilities: [...requiredSet],
           reasonCode,
-          reason: reasonMessage,
+          reason: effectiveReason,
           colabNotebookUrl: primaryNotebookUrl,
           colabFallbackCandidates,
         },
@@ -1371,6 +1528,50 @@ export class FlowWorkflowRunner {
       this.workflowStore.workflowPrecompressedDir ||
         path.join(this.workflowStore.dataDir, "workflow-remote", "precompressed")
     );
+
+    const maybePrecompressVideo = async (
+      srcPath,
+      srcSize,
+      srcMtime,
+      prefix,
+      { precompress = true, targetRes = "480p", targetMaxDim = 480, maxFps = 24 } = {}
+    ) => {
+      if (!precompress || isPathInsideDir(srcPath, precompDir)) {
+        return srcPath;
+      }
+      let alreadySatisfies = false;
+      try {
+        const meta = await probeVideoMeta(srcPath, { signal });
+        if (meta?.probed && meta.width && meta.height) {
+          const minDim = Math.min(meta.width, meta.height);
+          if (minDim <= targetMaxDim && srcSize <= CLOUDFLARE_MAX_UPLOAD_BYTES) {
+            alreadySatisfies = true;
+          }
+        }
+      } catch (err) {
+        if (err instanceof FlowStoreError && err.code === "CANCELLED") {
+          throw err;
+        }
+      }
+      if (alreadySatisfies) return srcPath;
+      fs.mkdirSync(precompDir, { recursive: true });
+      const preKey = sha256Json({
+        absPath: srcPath,
+        size: srcSize,
+        mtimeMs: srcMtime,
+        targetResolution: targetRes,
+        maxFps,
+      }).slice(0, 16);
+      const preOutPath = path.resolve(precompDir, `${prefix}_${preKey}.mp4`);
+      const preRes = await this.videoPrecompressor({
+        inputPath: srcPath,
+        outputPath: preOutPath,
+        targetResolution: targetRes,
+        maxFps,
+        signal,
+      });
+      return preRes?.outputPath || preOutPath;
+    };
 
     if (taskType === "bgm_gen") {
       const { value: wiredPrompt } = getSingleInput("prompt");
@@ -1401,26 +1602,36 @@ export class FlowWorkflowRunner {
       };
     } else if (taskType === "motion_transfer") {
       const { value: rawChar } = getSingleInput("character");
-      const charRawPath = Array.isArray(rawChar)
-        ? typeof rawChar[0] === "string"
-          ? rawChar[0].trim()
-          : ""
-        : typeof rawChar === "string"
-          ? rawChar.trim()
-          : "";
+      const rawCharList = Array.isArray(rawChar)
+        ? rawChar.map((v) => (typeof v === "string" ? v.trim() : "")).filter(Boolean)
+        : typeof rawChar === "string" && rawChar.trim()
+          ? [rawChar.trim()]
+          : [];
+      const charRawPath = rawCharList[0] || "";
       const { absPath: charPath } = assertValidLocalFile(charRawPath, "角色参考图");
 
-      const { value: rawAuxChar } = getSingleInput("auxCharacter");
-      const auxCharRawPath = Array.isArray(rawAuxChar)
-        ? typeof rawAuxChar[0] === "string"
-          ? rawAuxChar[0].trim()
-          : ""
-        : typeof rawAuxChar === "string"
-          ? rawAuxChar.trim()
-          : "";
-      const auxCharPath = auxCharRawPath
-        ? assertValidLocalFile(auxCharRawPath, "辅助视角参考图").absPath
-        : "";
+      const rawAuxList =
+        typeof getMultiImagesInput === "function"
+          ? getMultiImagesInput("auxCharacter")
+          : (() => {
+              const { value: rawAuxChar } = getSingleInput("auxCharacter");
+              if (Array.isArray(rawAuxChar)) {
+                return rawAuxChar.map((v) => (typeof v === "string" ? v.trim() : "")).filter(Boolean);
+              }
+              return typeof rawAuxChar === "string" && rawAuxChar.trim() ? [rawAuxChar.trim()] : [];
+            })();
+
+      const auxCharPaths = [];
+      const seenCharPaths = new Set([charPath]);
+      for (const rawAuxP of [...rawCharList.slice(1), ...rawAuxList]) {
+        if (auxCharPaths.length >= 8) break;
+        const { absPath: validatedAux } = assertValidLocalFile(rawAuxP, "辅助视角参考图");
+        if (!seenCharPaths.has(validatedAux)) {
+          seenCharPaths.add(validatedAux);
+          auxCharPaths.push(validatedAux);
+        }
+      }
+      const auxCharPath = auxCharPaths[0] || "";
 
       const { value: rawDriving } = getSingleInput("drivingVideo");
       const {
@@ -1429,8 +1640,14 @@ export class FlowWorkflowRunner {
         mtimeMs: drivingMtime,
       } = assertValidLocalFile(rawDriving, "参考动作视频", SUPPORTED_VIDEO_INPUT_EXTS);
 
-      const engine = cfg.engine === "steadydancer" ? "steadydancer" : "wan22_animate";
-      const effectiveMode = engine === "steadydancer" ? "move" : cfg.mode || "move";
+      const engine =
+        cfg.engine === "minimax_h3"
+          ? "minimax_h3"
+          : cfg.engine === "steadydancer"
+            ? "steadydancer"
+            : "wan22_animate";
+      const isMinimaxH3 = engine === "minimax_h3";
+      const effectiveMode = engine === "wan22_animate" ? cfg.mode || "move" : "move";
       let maskInfo = null;
       let maskPath = "";
       if (effectiveMode === "mix") {
@@ -1442,24 +1659,33 @@ export class FlowWorkflowRunner {
         }
       }
 
-      const targetRes = cfg.resolution === "720p" ? "720p" : "480p";
-      const targetMaxDim = targetRes === "720p" ? 720 : 480;
+      const targetRes = isMinimaxH3
+        ? ["480p", "576p", "720p", "768p"].includes(String(cfg.resolution || ""))
+          ? String(cfg.resolution)
+          : "480p"
+        : cfg.resolution === "720p" || cfg.resolution === "768p"
+          ? "720p"
+          : "480p";
+      const targetMaxDim =
+        targetRes === "768p" ? 768 : targetRes === "720p" ? 720 : targetRes === "576p" ? 576 : 480;
       const autoSplit = cfg.autoSplit !== false;
       const rawMaxSeg = cfg.maxSegmentSec;
+      const defaultMaxSeg = isMinimaxH3 ? 5 : 12;
       const maxSegmentSec =
         rawMaxSeg !== null && rawMaxSeg !== undefined && rawMaxSeg !== "" && Number.isFinite(Number(rawMaxSeg))
           ? Math.max(4, Math.min(15, Number(rawMaxSeg)))
-          : 12;
+          : defaultMaxSeg;
       const rawSceneThr = cfg.sceneThreshold;
       const sceneThreshold =
         rawSceneThr !== null && rawSceneThr !== undefined && rawSceneThr !== "" && Number.isFinite(Number(rawSceneThr))
           ? Math.max(0.1, Math.min(0.8, Number(rawSceneThr)))
           : 0.35;
       const rawOverlapSec = cfg.segmentOverlapSec;
+      const defaultOverlapSec = isMinimaxH3 ? 0 : 0.5;
       const segmentOverlapSec =
         rawOverlapSec !== null && rawOverlapSec !== undefined && rawOverlapSec !== "" && Number.isFinite(Number(rawOverlapSec))
           ? Math.max(0, Math.min(1.5, Math.round(Number(rawOverlapSec) * 100) / 100))
-          : 0.5;
+          : defaultOverlapSec;
       const rawFaceStr = cfg.faceStrength;
       const faceStrength =
         rawFaceStr !== null && rawFaceStr !== undefined && rawFaceStr !== "" && Number.isFinite(Number(rawFaceStr))
@@ -1507,54 +1733,32 @@ export class FlowWorkflowRunner {
         }
       }
 
-      const maybePrecompressVideo = async (srcPath, srcSize, srcMtime, prefix) => {
-        if (cfg.precompress === false || isPathInsideDir(srcPath, precompDir)) {
-          return srcPath;
+      if (isMinimaxH3) {
+        files.character = charPath;
+        if (auxCharPaths.length >= 1) {
+          files.auxCharacter = auxCharPaths[0];
         }
-        let alreadySatisfies = false;
-        try {
-          const meta = await probeVideoMeta(srcPath, { signal });
-          if (meta?.probed && meta.width && meta.height) {
-            const minDim = Math.min(meta.width, meta.height);
-            if (minDim <= targetMaxDim && srcSize <= CLOUDFLARE_MAX_UPLOAD_BYTES) {
-              alreadySatisfies = true;
-            }
-          }
-        } catch (err) {
-          if (err instanceof FlowStoreError && err.code === "CANCELLED") {
-            throw err;
-          }
+        for (let idx = 1; idx < auxCharPaths.length; idx += 1) {
+          files[`auxCharacter_${idx}`] = auxCharPaths[idx];
         }
-        if (alreadySatisfies) return srcPath;
-        fs.mkdirSync(precompDir, { recursive: true });
-        const preKey = sha256Json({
-          absPath: srcPath,
-          size: srcSize,
-          mtimeMs: srcMtime,
-          targetResolution: targetRes,
-          maxFps: 24,
-        }).slice(0, 16);
-        const preOutPath = path.resolve(precompDir, `${prefix}_${preKey}.mp4`);
-        const preRes = await this.videoPrecompressor({
-          inputPath: srcPath,
-          outputPath: preOutPath,
-          targetResolution: targetRes,
-          maxFps: 24,
-          signal,
-        });
-        return preRes?.outputPath || preOutPath;
-      };
-
-      files.referenceImage = charPath;
-      if (auxCharPath) {
-        files.auxReferenceImage = auxCharPath;
+      } else {
+        files.referenceImage = charPath;
+        if (auxCharPath) {
+          files.auxReferenceImage = auxCharPath;
+        }
       }
       if (plannedSegments.length <= 1) {
         const effectiveDrivingPath = await maybePrecompressVideo(
           drivingPath,
           drivingSize,
           drivingMtime,
-          "mt_pre"
+          "mt_pre",
+          {
+            precompress: cfg.precompress !== false,
+            targetRes,
+            targetMaxDim,
+            maxFps: 24,
+          }
         );
         files.drivingVideo = effectiveDrivingPath;
         if (maskPath && effectiveMode === "mix") {
@@ -1562,34 +1766,68 @@ export class FlowWorkflowRunner {
             maskPath,
             maskInfo.size,
             maskInfo.mtimeMs,
-            "mt_mask"
+            "mt_mask",
+            {
+              precompress: cfg.precompress !== false,
+              targetRes,
+              targetMaxDim,
+              maxFps: 24,
+            }
           );
         }
       }
 
-      const maskExpandPx = Number.isFinite(Number(cfg.maskExpandPx))
-        ? Math.max(0, Math.min(64, Math.round(Number(cfg.maskExpandPx))))
-        : 16;
-      params = {
-        engine,
-        prompt: String(cfg.prompt || "").trim(),
-        mode: effectiveMode,
-        resolution: targetRes,
-        steps: cfg.steps ?? 6,
-        poseStrengthSpatial: Number.isFinite(Number(cfg.poseStrengthSpatial))
-          ? Number(cfg.poseStrengthSpatial)
-          : 1.0,
-        poseStrengthTemporal: Number.isFinite(Number(cfg.poseStrengthTemporal))
-          ? Number(cfg.poseStrengthTemporal)
-          : 1.0,
-        ...(engine === "wan22_animate" && Math.abs(faceStrength - 1.0) > 1e-6 ? { faceStrength } : {}),
-        stylePreset: cfg.stylePreset === "anime" ? "anime" : "general",
-        poseSmooth: cfg.poseSmooth !== false,
-        retargetPose: engine === "wan22_animate" && Boolean(cfg.retargetPose),
-        maskExpandPx,
-        useRelightLora: effectiveMode === "mix" && Boolean(cfg.useRelightLora),
-        seed: cfg.seed ?? null,
-      };
+      if (isMinimaxH3) {
+        const userPrompt = String(cfg.prompt || "").trim();
+        const guardedPrompt = userPrompt
+          ? `${userPrompt}\n${MINIMAX_H3_MOTION_GUARDRAIL}`
+          : MINIMAX_H3_MOTION_GUARDRAIL;
+        const stepsMode = cfg.stepsMode === "refine" ? "refine" : "turbo";
+        const useControlNet = Boolean(cfg.useControlNet);
+        const rawCnStr = cfg.controlNetStrength;
+        const controlNetStrength =
+          rawCnStr !== null && rawCnStr !== undefined && rawCnStr !== "" && Number.isFinite(Number(rawCnStr))
+            ? Math.max(0, Math.min(2, Math.round(Number(rawCnStr) * 100) / 100))
+            : 0.8;
+        params = {
+          engine: "minimax_h3",
+          prompt: guardedPrompt,
+          userPrompt,
+          promptGuardrailApplied: true,
+          resolution: targetRes,
+          stepsMode,
+          useControlNet,
+          controlNetStrength,
+          latentUpscale: Boolean(cfg.latentUpscale),
+          refImageCount: 1 + auxCharPaths.length,
+          fps: 24,
+          seed: cfg.seed ?? null,
+        };
+      } else {
+        const maskExpandPx = Number.isFinite(Number(cfg.maskExpandPx))
+          ? Math.max(0, Math.min(64, Math.round(Number(cfg.maskExpandPx))))
+          : 16;
+        params = {
+          engine,
+          prompt: String(cfg.prompt || "").trim(),
+          mode: effectiveMode,
+          resolution: targetRes,
+          steps: cfg.steps ?? 6,
+          poseStrengthSpatial: Number.isFinite(Number(cfg.poseStrengthSpatial))
+            ? Number(cfg.poseStrengthSpatial)
+            : 1.0,
+          poseStrengthTemporal: Number.isFinite(Number(cfg.poseStrengthTemporal))
+            ? Number(cfg.poseStrengthTemporal)
+            : 1.0,
+          ...(engine === "wan22_animate" && Math.abs(faceStrength - 1.0) > 1e-6 ? { faceStrength } : {}),
+          stylePreset: cfg.stylePreset === "anime" ? "anime" : "general",
+          poseSmooth: cfg.poseSmooth !== false,
+          retargetPose: engine === "wan22_animate" && Boolean(cfg.retargetPose),
+          maskExpandPx,
+          useRelightLora: effectiveMode === "mix" && Boolean(cfg.useRelightLora),
+          seed: cfg.seed ?? null,
+        };
+      }
       mtMeta = {
         engine,
         drivingPath,
@@ -1600,9 +1838,140 @@ export class FlowWorkflowRunner {
         effectiveMode,
         targetRes,
         preserveAudio,
+        maxSegmentSec,
         segmentOverlapSec,
         plannedSegments,
         precompress: cfg.precompress !== false,
+      };
+    } else if (taskType === "minimax_h3_video") {
+      const mode = ["i2v", "flf2v", "r2v"].includes(String(cfg.mode || ""))
+        ? String(cfg.mode)
+        : "r2v";
+      const { value: wiredPrompt } = getSingleInput("prompt");
+      const effectivePrompt =
+        typeof wiredPrompt === "string" && wiredPrompt.trim()
+          ? wiredPrompt.trim()
+          : String(cfg.prompt || "").trim();
+
+      const normalizeSinglePath = (val) => {
+        if (Array.isArray(val)) return typeof val[0] === "string" ? val[0].trim() : "";
+        return typeof val === "string" ? val.trim() : "";
+      };
+
+      const targetRes = ["480p", "576p", "768p"].includes(String(cfg.resolution || ""))
+        ? String(cfg.resolution)
+        : "480p";
+      const targetMaxDim = targetRes === "768p" ? 768 : targetRes === "576p" ? 576 : 480;
+      const rawDur = cfg.durationSec;
+      const durationSec =
+        rawDur !== null && rawDur !== undefined && rawDur !== "" && Number.isFinite(Number(rawDur))
+          ? Math.max(2, Math.min(15, Math.round(Number(rawDur) * 10) / 10))
+          : 5;
+      const stepsMode = ["turbo_4", "turbo_8", "native_20"].includes(String(cfg.stepsMode || ""))
+        ? String(cfg.stepsMode)
+        : "turbo_4";
+
+      let startFramePath = "";
+      let endFramePath = "";
+      const refImagePaths = [];
+      let refVideoPath = "";
+      let refAudioPath = "";
+
+      if (mode === "i2v" || mode === "flf2v") {
+        const rawStart = normalizeSinglePath(getSingleInput("startFrame").value);
+        if (rawStart) {
+          startFramePath = assertValidLocalFile(rawStart, "首帧图片").absPath;
+          files.startFrame = startFramePath;
+        }
+      }
+      if (mode === "flf2v") {
+        const rawEnd = normalizeSinglePath(getSingleInput("endFrame").value);
+        if (rawEnd) {
+          endFramePath = assertValidLocalFile(rawEnd, "尾帧图片").absPath;
+          files.endFrame = endFramePath;
+        }
+      }
+      if (mode === "r2v") {
+        const rawRefList =
+          typeof getMultiImagesInput === "function" ? getMultiImagesInput("refImages") : [];
+        const seenRef = new Set();
+        for (const rawRef of rawRefList) {
+          if (refImagePaths.length >= 9) break;
+          const { absPath } = assertValidLocalFile(rawRef, "参考图");
+          if (!seenRef.has(absPath)) {
+            seenRef.add(absPath);
+            refImagePaths.push(absPath);
+          }
+        }
+        for (let idx = 0; idx < refImagePaths.length; idx += 1) {
+          files[`refImage_${idx}`] = refImagePaths[idx];
+        }
+
+        const rawRefVideo = normalizeSinglePath(getSingleInput("refVideo").value);
+        if (rawRefVideo) {
+          const refVidInfo = assertValidLocalFile(rawRefVideo, "参考视频", SUPPORTED_VIDEO_INPUT_EXTS);
+          refVideoPath = await maybePrecompressVideo(
+            refVidInfo.absPath,
+            refVidInfo.size,
+            refVidInfo.mtimeMs,
+            "h3_refvid",
+            {
+              precompress: cfg.precompress !== false,
+              targetRes,
+              targetMaxDim,
+              maxFps: 24,
+            }
+          );
+          files.refVideo = refVideoPath;
+        }
+
+        const rawRefAudio = normalizeSinglePath(getSingleInput("refAudio").value);
+        if (rawRefAudio) {
+          refAudioPath = assertValidLocalFile(
+            rawRefAudio,
+            "参考音频",
+            SUPPORTED_AUDIO_INPUT_EXTS
+          ).absPath;
+          files.refAudio = refAudioPath;
+        }
+      }
+
+      if (mode === "i2v" && !effectivePrompt && !startFramePath) {
+        throw new FlowStoreError(
+          "INVALID_ARGUMENT",
+          "MiniMax-H3 图生视频 (i2v) 模式至少需要提供提示词或首帧图片 (startFrame)。"
+        );
+      }
+      if (mode === "flf2v") {
+        if (!startFramePath) {
+          throw new FlowStoreError(
+            "INVALID_ARGUMENT",
+            "MiniMax-H3 首尾帧 (flf2v) 模式必须连接首帧图片 (startFrame)。"
+          );
+        }
+        if (!endFramePath) {
+          throw new FlowStoreError(
+            "INVALID_ARGUMENT",
+            "MiniMax-H3 首尾帧 (flf2v) 模式必须连接尾帧图片 (endFrame)。"
+          );
+        }
+      }
+      if (mode === "r2v" && !effectivePrompt && refImagePaths.length === 0 && !refVideoPath && !refAudioPath) {
+        throw new FlowStoreError(
+          "INVALID_ARGUMENT",
+          "MiniMax-H3 全能参考 (r2v) 模式需要提供提示词或至少一种参考素材（refImages / refVideo / refAudio）。"
+        );
+      }
+
+      params = {
+        mode,
+        prompt: effectivePrompt,
+        resolution: targetRes,
+        durationSec,
+        stepsMode,
+        latentUpscale: Boolean(cfg.latentUpscale),
+        seed: cfg.seed ?? null,
+        refImageCount: refImagePaths.length,
       };
     } else if (taskType === "sfx_gen") {
       const { value: rawVideo } = getSingleInput("video");
@@ -1708,10 +2077,23 @@ export class FlowWorkflowRunner {
       throw new FlowStoreError("REMOTE_WORKER_ERROR", "Remote GPU Worker 健康检查失败");
     }
     const capabilities = Array.isArray(health.capabilities) ? health.capabilities : [];
-    if (!capabilities.includes(taskType)) {
+    if (!capabilities.includes(requiredCapability)) {
       throw new FlowStoreError(
         "REMOTE_CAPABILITY_UNSUPPORTED",
-        `当前 Remote GPU Worker 未启用 "${taskType}" 能力（已启用: ${capabilities.join(", ") || "无"}）。`
+        `当前 Remote GPU Worker 未启用 "${requiredCapability}" 能力（已启用: ${capabilities.join(", ") || "无"}）。`
+      );
+    }
+
+    if (
+      requiredCapability === "minimax_h3" &&
+      (health.minimaxH3HardwareOk === false ||
+        (Number(health.vramTotalGb) > 0 && Number(health.vramTotalGb) < 20))
+    ) {
+      const ramPart =
+        Number(health.systemRamGb) > 0 ? ` / ${Number(health.systemRamGb).toFixed(1)} GB RAM` : "";
+      throw new FlowStoreError(
+        "GPU_VRAM_OR_RAM_INSUFFICIENT",
+        `[GPU_VRAM_OR_RAM_INSUFFICIENT] 当前远程 GPU（${health.gpuName || "未知"}，${Number(health.vramTotalGb || 0).toFixed(1)} GB VRAM${ramPart}）不满足 MiniMax-H3 最低硬件要求（需 ≥ 20 GB VRAM 且 ≥ 24 GB 系统内存），请切换至 L4 High-RAM / A100 / G4 后重试。`
       );
     }
 
@@ -1868,6 +2250,24 @@ export class FlowWorkflowRunner {
         });
       }
 
+      let audioDestPath = null;
+      if (
+        taskType === "minimax_h3_video" &&
+        (jobStatus?.outputMeta?.hasAudio || jobStatus?.hasAudio)
+      ) {
+        const audioExt = resolveRemoteArtifactExt(taskType, jobStatus?.outputMeta, "audio");
+        const audioFilename = `${safeRunId}_${safeNodeId}_${fpPrefix}_audio${audioExt}`;
+        audioDestPath = path.resolve(remoteDir, audioFilename);
+        if (!audioDestPath.startsWith(remotePrefix)) {
+          throw new FlowStoreError("INVALID_ARGUMENT", "远程音轨输出路径越界");
+        }
+        await client.downloadArtifact(remoteJobId, audioDestPath, {
+          kind: "audio",
+          expectedSha256: jobStatus?.outputMeta?.audioSha256 || "",
+          signal,
+        });
+      }
+
       recordUsageSafe(finalRuntimeSec, true);
 
       let audioMuxed = false;
@@ -1910,6 +2310,17 @@ export class FlowWorkflowRunner {
           outputs: {
             video: destPath,
             mask: maskDestPath,
+            jobId: remoteJobId,
+          },
+        };
+      }
+      if (taskType === "minimax_h3_video") {
+        return {
+          kind: "completed",
+          jobId: remoteJobId,
+          outputs: {
+            video: destPath,
+            ...(audioDestPath ? { audio: audioDestPath } : {}),
             jobId: remoteJobId,
           },
         };
@@ -2034,6 +2445,9 @@ export class FlowWorkflowRunner {
     let lastRemoteJobId = "";
     let cachedCount = 0;
     let startRefContinuedCount = 0;
+    const isMinimaxH3 = (mtMeta.engine || params?.engine) === "minimax_h3";
+    const targetFps = isMinimaxH3 ? 24 : 16;
+    const oneFrameSec = 1 / targetFps;
     const workerSupportsStartRef =
       Array.isArray(health?.workerFeatures) &&
       health.workerFeatures.includes("start_ref_image");
@@ -2151,7 +2565,7 @@ export class FlowWorkflowRunner {
                 ) * 1000
               ) / 1000
             : 0;
-        overlapLeadSec = rawOverlapLeadSec >= 0.0625 ? rawOverlapLeadSec : 0;
+        overlapLeadSec = rawOverlapLeadSec >= oneFrameSec ? rawOverlapLeadSec : 0;
         sliceStartSec = Math.max(0, Math.round((seg.startSec - overlapLeadSec) * 1000) / 1000);
         sliceDurationSec = Math.round((seg.durationSec + overlapLeadSec) * 1000) / 1000;
         segHash = sha256Json({
@@ -2226,11 +2640,14 @@ export class FlowWorkflowRunner {
         drivingVideo: segDrivingPath,
         ...(useStartRefContinue && startRefPath ? { startRefImage: startRefPath } : {}),
       };
-      const targetOutFrames = useStartRefContinue
-        ? Math.max(1, Math.min(240, Math.round(seg.durationSec * 16)))
-        : Math.max(1, Math.min(241, Math.round(sliceDurationSec * 16)));
-      const segParams =
-        useStartRefContinue && startRefPath
+      const targetOutFrames = isMinimaxH3
+        ? Math.max(5, Math.min(362, Math.round(sliceDurationSec * 24)))
+        : useStartRefContinue
+          ? Math.max(1, Math.min(240, Math.round(seg.durationSec * 16)))
+          : Math.max(1, Math.min(241, Math.round(sliceDurationSec * 16)));
+      const segParams = isMinimaxH3
+        ? { ...params, targetOutFrames, fps: 24 }
+        : useStartRefContinue && startRefPath
           ? { ...params, hasStartRefImage: true, targetOutFrames }
           : { ...params, targetOutFrames };
 
@@ -2362,7 +2779,7 @@ export class FlowWorkflowRunner {
           useStartRefContinue && jobStatus?.outputMeta?.startRefApplied !== true;
         const effectiveHeadTrimSec = needStartRefFallbackTrim
           ? 0.0625
-          : !useStartRefContinue && overlapLeadSec >= 0.0625
+          : !useStartRefContinue && overlapLeadSec >= oneFrameSec
             ? overlapLeadSec
             : 0;
         // When Worker falls back (startRefApplied !== true), write to a separate fallback filename
@@ -2373,7 +2790,7 @@ export class FlowWorkflowRunner {
         if (!finalSegOutPath.startsWith(segPrefix)) {
           throw new FlowStoreError("INVALID_ARGUMENT", "单段回退输出路径越界");
         }
-        if (effectiveHeadTrimSec >= 0.0625 && typeof this.videoHeadTrimmer === "function") {
+        if (effectiveHeadTrimSec >= oneFrameSec && typeof this.videoHeadTrimmer === "function") {
           const tmpTrimOut = path.resolve(
             segDir,
             `.trim_${crypto.randomBytes(3).toString("hex")}_${path.basename(finalSegOutPath)}`

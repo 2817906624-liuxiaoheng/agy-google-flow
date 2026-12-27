@@ -3,13 +3,14 @@ import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import crypto from "node:crypto";
 import fs from "node:fs";
+import http from "node:http";
 import os from "node:os";
 import path from "node:path";
 
 import { FlowStore, FlowStoreError, estimateJobCredits } from "../server/store.mjs";
 import { detectBillingOrUpgradePrompt } from "../server/flow-driver.mjs";
 import { FlowJobRunner } from "../server/job-runner.mjs";
-import { CLOUDFLARE_MAX_UPLOAD_BYTES } from "../server/remote-worker.mjs";
+import { CLOUDFLARE_MAX_UPLOAD_BYTES, RemoteWorkerClient } from "../server/remote-worker.mjs";
 import {
   concatVideos,
   detectMotionCurve,
@@ -20,11 +21,18 @@ import {
   resolveFfmpegBinary,
 } from "../server/video-concat.mjs";
 import { getPresetById } from "../server/workflow-presets.mjs";
-import { FlowWorkflowRunner } from "../server/workflow-runner.mjs";
 import {
+  FlowWorkflowRunner,
+  alignMinimaxH3FrameCount,
+  getRequiredCapabilityForNode,
+} from "../server/workflow-runner.mjs";
+import {
+  MinimaxH3VideoConfigSchema,
+  MotionTransferConfigSchema,
   NODE_TYPES,
   PORT_COLORS,
   PORT_TYPES,
+  getNodePortSpec,
   projectSanitizedWorkflowForExport,
   validateWorkflowGraph,
 } from "../server/workflow-schemas.mjs";
@@ -1964,4 +1972,1114 @@ test("real ffmpeg detectMotionCurve and extractLastVideoFrame work end-to-end on
   assert.ok(frameRes.bytes > 500, "extracted last-frame PNG must be non-empty");
   const header = fs.readFileSync(pngPath).subarray(0, 8);
   assert.equal(header.toString("hex"), "89504e470d0a1a0a", "output must be a valid PNG file");
+});
+
+test("MiniMax-H3 Phase 1+2 schemas, port specs, preset_minimax_h3_r2v DAG, and alignMinimaxH3FrameCount", () => {
+  assert.ok(NODE_TYPES.includes("minimax_h3_video"));
+
+  // motion_transfer(engine="minimax_h3") defaults vs wan22_animate defaults
+  const h3Mt = MotionTransferConfigSchema.parse({ engine: "minimax_h3" });
+  assert.equal(h3Mt.engine, "minimax_h3");
+  assert.equal(h3Mt.maxSegmentSec, 5);
+  assert.equal(h3Mt.segmentOverlapSec, 0);
+  assert.equal(h3Mt.stepsMode, "turbo");
+  assert.equal(h3Mt.useControlNet, false);
+  assert.equal(h3Mt.latentUpscale, false);
+  assert.equal(h3Mt.resolution, "480p");
+
+  const wanMt = MotionTransferConfigSchema.parse({});
+  assert.equal(wanMt.engine, "wan22_animate");
+  assert.equal(wanMt.maxSegmentSec, 12);
+  assert.equal(wanMt.segmentOverlapSec, 0.5);
+  assert.equal(wanMt.steps, 6);
+
+  // Explicit overrides on minimax_h3 must be preserved
+  const h3Custom = MotionTransferConfigSchema.parse({
+    engine: "minimax_h3",
+    maxSegmentSec: 8,
+    segmentOverlapSec: 0.4,
+    stepsMode: "refine",
+    useControlNet: true,
+    controlNetStrength: 1.1,
+    latentUpscale: true,
+    resolution: "768p",
+  });
+  assert.equal(h3Custom.maxSegmentSec, 8);
+  assert.equal(h3Custom.segmentOverlapSec, 0.4);
+  assert.equal(h3Custom.stepsMode, "refine");
+  assert.equal(h3Custom.useControlNet, true);
+  assert.equal(h3Custom.latentUpscale, true);
+  assert.equal(h3Custom.resolution, "768p");
+
+  // minimax_h3_video schema defaults & port specs
+  const h3VidCfg = MinimaxH3VideoConfigSchema.parse({});
+  assert.deepEqual(h3VidCfg, {
+    mode: "r2v",
+    prompt: "",
+    resolution: "480p",
+    durationSec: 5,
+    stepsMode: "turbo_4",
+    latentUpscale: false,
+    precompress: true,
+    seed: null,
+  });
+
+  const h3Ports = getNodePortSpec({ type: "minimax_h3_video", data: { config: h3VidCfg } });
+  assert.deepEqual(
+    h3Ports.inputs.map((p) => p.id),
+    ["prompt", "startFrame", "endFrame", "refImages", "refVideo", "refAudio"]
+  );
+  assert.deepEqual(h3Ports.inputs.find((p) => p.id === "startFrame")?.accepts, ["image", "images"]);
+  assert.deepEqual(h3Ports.inputs.find((p) => p.id === "endFrame")?.accepts, ["image", "images"]);
+  assert.deepEqual(
+    h3Ports.outputs.map((p) => p.id),
+    ["video", "audio"]
+  );
+  const mtPorts = getNodePortSpec({ type: "motion_transfer", data: { config: h3Mt } });
+  assert.equal(mtPorts.inputs.find((p) => p.id === "auxCharacter")?.multiple, true);
+
+  // preset_minimax_h3_r2v DAG validity + P1-3 (<Picture 1>, not <Image 1>)
+  const h3Preset = getPresetById("preset_minimax_h3_r2v");
+  assert.ok(h3Preset, "preset_minimax_h3_r2v must exist");
+  assert.equal(h3Preset.isPreset, true);
+  const h3PresetPrompt = h3Preset.nodes.find((n) => n.id === "prompt_1")?.data?.config?.text || "";
+  assert.ok(h3PresetPrompt.includes("<Picture 1>"), "preset_minimax_h3_r2v must use <Picture 1>");
+  assert.equal(h3PresetPrompt.includes("<Image 1>"), false, "preset_minimax_h3_r2v must NOT use <Image 1>");
+  const g = validateWorkflowGraph(h3Preset);
+  assert.ok(g.topoOrder.includes("h3vid_1"));
+  assert.ok(g.topoOrder.indexOf("refs_1") < g.topoOrder.indexOf("h3vid_1"));
+  assert.ok(g.topoOrder.indexOf("h3vid_1") < g.topoOrder.indexOf("out_1"));
+
+  // alignMinimaxH3FrameCount (5 + 17*k, <=124 for <=5.17s)
+  assert.equal(alignMinimaxH3FrameCount(5.0, 24), 124);
+  assert.equal(alignMinimaxH3FrameCount(4.5, 24), 107);
+  assert.equal(alignMinimaxH3FrameCount(10.0, 24), 243);
+  assert.equal(alignMinimaxH3FrameCount(15.0, 24), 362);
+  for (const dur of [1.0, 2.5, 4.0, 5.0, 8.0, 12.0, 15.0]) {
+    const f = alignMinimaxH3FrameCount(dur, 24);
+    assert.equal((f - 5) % 17, 0, `dur=${dur} -> ${f} must be 5+17k`);
+    if (dur <= 5.17) assert.ok(f <= 124, `single-window dur=${dur} -> ${f} must be <=124`);
+  }
+});
+
+test("MiniMax-H3 capability on-demand isolation (waiting_worker & health check capability gate)", async (t) => {
+  assert.equal(getRequiredCapabilityForNode({ type: "motion_transfer", data: { config: { engine: "wan22_animate" } } }), "motion_transfer");
+  assert.equal(getRequiredCapabilityForNode({ type: "motion_transfer", data: { config: { engine: "steadydancer" } } }), "motion_transfer");
+  assert.equal(getRequiredCapabilityForNode({ type: "motion_transfer", data: { config: { engine: "minimax_h3" } } }), "minimax_h3");
+  assert.equal(getRequiredCapabilityForNode({ type: "minimax_h3_video", data: { config: { mode: "r2v" } } }), "minimax_h3");
+
+  const dir = makeTempDir("gf-h3-cap-");
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+
+  const store = new FlowStore(dir);
+  const wfStore = new FlowWorkflowStore(dir);
+  const jobRunner = new FlowJobRunner({ store, browserMgr: null });
+
+  const charImg = path.join(dir, "char.png");
+  const drvVid = path.join(dir, "drv.mp4");
+  fs.writeFileSync(charImg, Buffer.from("char"));
+  fs.writeFileSync(drvVid, Buffer.from("drv"));
+
+  const wfWan = wfStore.saveWorkflow({
+    name: "Wan Capability Isolation",
+    nodes: [
+      { id: "c1", type: "media", position: { x: 0, y: 0 }, data: { config: { mediaPaths: [charImg] } } },
+      { id: "v1", type: "video_input", position: { x: 0, y: 120 }, data: { config: { videoPath: drvVid, precompress: false } } },
+      { id: "mt", type: "motion_transfer", position: { x: 240, y: 60 }, data: { config: { engine: "wan22_animate", precompress: false } } },
+    ],
+    edges: [
+      { id: "e1", source: "c1", sourceHandle: "image", target: "mt", targetHandle: "character" },
+      { id: "e2", source: "v1", sourceHandle: "video", target: "mt", targetHandle: "drivingVideo" },
+    ],
+  });
+
+  const wfH3Mt = wfStore.saveWorkflow({
+    name: "H3 Motion Capability Isolation",
+    nodes: [
+      { id: "c1", type: "media", position: { x: 0, y: 0 }, data: { config: { mediaPaths: [charImg] } } },
+      { id: "v1", type: "video_input", position: { x: 0, y: 120 }, data: { config: { videoPath: drvVid, precompress: false } } },
+      { id: "mt", type: "motion_transfer", position: { x: 240, y: 60 }, data: { config: { engine: "minimax_h3", precompress: false } } },
+    ],
+    edges: [
+      { id: "e1", source: "c1", sourceHandle: "image", target: "mt", targetHandle: "character" },
+      { id: "e2", source: "v1", sourceHandle: "video", target: "mt", targetHandle: "drivingVideo" },
+    ],
+  });
+
+  const wfH3Vid = wfStore.saveWorkflow({
+    name: "H3 Video Capability Isolation",
+    nodes: [
+      { id: "p1", type: "prompt", position: { x: 0, y: 0 }, data: { config: { text: "ocean waves" } } },
+      { id: "h3", type: "minimax_h3_video", position: { x: 240, y: 0 }, data: { config: { mode: "r2v", precompress: false } } },
+    ],
+    edges: [{ id: "e1", source: "p1", sourceHandle: "out", target: "h3", targetHandle: "prompt" }],
+  });
+
+  // 1. Unconfigured worker -> waiting_worker requiredCapabilities are strictly isolated
+  //    AND P2-4: MiniMax-H3 filters out T4 from colabFallbackCandidates
+  store.updateSettings({ remoteWorkerAllowedGpus: ["L4", "T4"] });
+  const unconfiguredRunner = new FlowWorkflowRunner({ store, workflowStore: wfStore, jobRunner });
+  const rWanWait = await unconfiguredRunner.waitForRun(unconfiguredRunner.startRun({ workflowId: wfWan.id }).run.id, 5000);
+  assert.equal(rWanWait.run.status, "waiting_worker");
+  assert.deepEqual(rWanWait.run.nodeStates.mt.outputs.requiredCapabilities, ["motion_transfer"]);
+  assert.deepEqual(
+    rWanWait.run.nodeStates.mt.outputs.colabFallbackCandidates.map((c) => c.gpuType),
+    ["L4", "T4"]
+  );
+
+  const rH3MtWait = await unconfiguredRunner.waitForRun(unconfiguredRunner.startRun({ workflowId: wfH3Mt.id }).run.id, 5000);
+  assert.equal(rH3MtWait.run.status, "waiting_worker");
+  assert.deepEqual(rH3MtWait.run.nodeStates.mt.outputs.requiredCapabilities, ["minimax_h3"]);
+  assert.deepEqual(
+    rH3MtWait.run.nodeStates.mt.outputs.colabFallbackCandidates.map((c) => c.gpuType),
+    ["L4"],
+    "waiting_worker for minimax_h3 must exclude T4 candidate"
+  );
+
+  const rH3VidWait = await unconfiguredRunner.waitForRun(unconfiguredRunner.startRun({ workflowId: wfH3Vid.id }).run.id, 5000);
+  assert.equal(rH3VidWait.run.status, "waiting_worker");
+  assert.deepEqual(rH3VidWait.run.nodeStates.h3.outputs.requiredCapabilities, ["minimax_h3"]);
+  assert.deepEqual(
+    rH3VidWait.run.nodeStates.h3.outputs.colabFallbackCandidates.map((c) => c.gpuType),
+    ["L4"]
+  );
+
+  // P2-4 edge case: when allowedGpus is ["T4"] only, minimax_h3 waiting_worker returns empty candidates + explicit hint
+  store.updateSettings({ remoteWorkerAllowedGpus: ["T4"] });
+  const rH3T4Only = await unconfiguredRunner.waitForRun(unconfiguredRunner.startRun({ workflowId: wfH3Vid.id }).run.id, 5000);
+  assert.equal(rH3T4Only.run.status, "waiting_worker");
+  assert.deepEqual(rH3T4Only.run.nodeStates.h3.outputs.colabFallbackCandidates, []);
+  assert.equal(rH3T4Only.run.nodeStates.h3.outputs.colabNotebookUrl, "");
+  assert.match(rH3T4Only.run.nodeStates.h3.outputs.reason, /T4.*MiniMax-H3|L4 \/ A100 \/ G4/);
+  store.updateSettings({ remoteWorkerAllowedGpus: ["L4", "T4"] });
+
+  // 2. Worker with ONLY ["motion_transfer"] rejects H3 nodes with REMOTE_CAPABILITY_UNSUPPORTED
+  store.updateSettings({
+    remoteWorkerUrl: "http://127.0.0.1:8788",
+    remoteWorkerToken: "tok_cap_check",
+  });
+  let advertisedCaps = ["motion_transfer"];
+  const capRunner = new FlowWorkflowRunner({
+    store,
+    workflowStore: wfStore,
+    jobRunner,
+    remoteWorkerClientFactory: () => ({
+      async healthCheck() {
+        return { ok: true, gpuName: "NVIDIA L4", vramTotalGb: 24, capabilities: advertisedCaps };
+      },
+      async submitJob() {
+        return { jobId: "job_cap_ok", status: "queued" };
+      },
+      async pollJobUntilDone(jobId) {
+        return { jobId, status: "completed", progress: 100, runtimeSec: 2, outputMeta: { mimeType: "video/mp4" } };
+      },
+      async downloadArtifact(_jobId, destPath) {
+        fs.mkdirSync(path.dirname(destPath), { recursive: true });
+        fs.writeFileSync(destPath, Buffer.from("mp4"));
+        return { path: destPath, bytes: 3 };
+      },
+      async cancelJob() { return { ok: true }; },
+      async shutdown() { return { ok: true }; },
+    }),
+  });
+
+  const h3MtDenied = await capRunner.waitForRun(capRunner.startRun({ workflowId: wfH3Mt.id }).run.id, 5000);
+  assert.equal(h3MtDenied.run.status, "failed");
+  assert.equal(h3MtDenied.run.errorCode, "REMOTE_CAPABILITY_UNSUPPORTED");
+
+  const h3VidDenied = await capRunner.waitForRun(capRunner.startRun({ workflowId: wfH3Vid.id }).run.id, 5000);
+  assert.equal(h3VidDenied.run.status, "failed");
+  assert.equal(h3VidDenied.run.errorCode, "REMOTE_CAPABILITY_UNSUPPORTED");
+
+  // Worker with ONLY ["minimax_h3"] allows H3 nodes and rejects wan22_animate
+  advertisedCaps = ["minimax_h3"];
+  const wanDenied = await capRunner.waitForRun(capRunner.startRun({ workflowId: wfWan.id }).run.id, 5000);
+  assert.equal(wanDenied.run.status, "failed");
+  assert.equal(wanDenied.run.errorCode, "REMOTE_CAPABILITY_UNSUPPORTED");
+
+  const h3VidOk = await capRunner.waitForRun(capRunner.startRun({ workflowId: wfH3Vid.id }).run.id, 5000);
+  assert.equal(h3VidOk.run.status, "completed", h3VidOk.run.error);
+});
+
+test("Fingerprint backward-compatibility for wan22_animate/steadydancer and mode/engine isolation for minimax_h3 & minimax_h3_video", (t) => {
+  const { dir, runner } = setupRunnerEnv(t);
+  const charImg = path.join(dir, "char.png");
+  const endImg = path.join(dir, "end.png");
+  const refImg = path.join(dir, "ref.png");
+  const drvVid = path.join(dir, "drv.mp4");
+  const refAud = path.join(dir, "aud.wav");
+  fs.writeFileSync(charImg, Buffer.from("char"));
+  fs.writeFileSync(endImg, Buffer.from("end"));
+  fs.writeFileSync(refImg, Buffer.from("ref"));
+  fs.writeFileSync(drvVid, Buffer.from("drv"));
+  fs.writeFileSync(refAud, Buffer.from("aud"));
+
+  const fpOf = (node, edges = [], upstreamOutputs = {}) => {
+    const wf = {
+      id: "wf_fp",
+      name: "fp",
+      nodes: [node],
+      edges,
+    };
+    const resolvedOutputs = new Map(Object.entries(upstreamOutputs));
+    const resolvedFps = new Map();
+    for (const k of Object.keys(upstreamOutputs)) resolvedFps.set(k, `fp_${k}`);
+    return runner._computeNodeFingerprint(node, wf, resolvedOutputs, resolvedFps);
+  };
+
+  // 1. wan22_animate fingerprint must NOT drift when MiniMax-H3 fields are present or changed
+  const wanLegacy = {
+    id: "mt",
+    type: "motion_transfer",
+    data: { config: { mode: "move", resolution: "480p", steps: 6, precompress: true, seed: null } },
+  };
+  const wanWithH3Fields = {
+    id: "mt",
+    type: "motion_transfer",
+    data: {
+      config: {
+        engine: "wan22_animate",
+        mode: "move",
+        resolution: "480p",
+        steps: 6,
+        stepsMode: "refine",
+        useControlNet: true,
+        controlNetStrength: 1.4,
+        latentUpscale: true,
+        precompress: true,
+        seed: null,
+      },
+    },
+  };
+  assert.equal(fpOf(wanLegacy), fpOf(wanWithH3Fields), "wan22_animate fingerprint must remain 100% backward-compatible");
+  // P2-1: wan22_animate normalizes 576p -> 480p and 768p -> 720p in fingerprint without breaking old 480p/720p hashes
+  assert.equal(
+    fpOf({ ...wanLegacy, data: { config: { ...wanLegacy.data.config, resolution: "576p" } } }),
+    fpOf(wanLegacy),
+    "wan22_animate 576p must normalize to 480p fingerprint"
+  );
+  assert.equal(
+    fpOf({ ...wanLegacy, data: { config: { ...wanLegacy.data.config, resolution: "768p" } } }),
+    fpOf({ ...wanLegacy, data: { config: { ...wanLegacy.data.config, resolution: "720p" } } }),
+    "wan22_animate 768p must normalize to 720p fingerprint"
+  );
+
+  // 2. steadydancer fingerprint must NOT drift when MiniMax-H3 fields are added/changed
+  const sdLegacy = {
+    id: "mt",
+    type: "motion_transfer",
+    data: {
+      config: {
+        engine: "steadydancer",
+        mode: "move",
+        resolution: "720p",
+        steps: 6,
+        poseStrengthSpatial: 1.1,
+        poseStrengthTemporal: 0.9,
+        precompress: true,
+        seed: 7,
+      },
+    },
+  };
+  const sdWithH3Fields = {
+    id: "mt",
+    type: "motion_transfer",
+    data: {
+      config: {
+        ...sdLegacy.data.config,
+        stepsMode: "refine",
+        useControlNet: true,
+        controlNetStrength: 1.2,
+        latentUpscale: true,
+      },
+    },
+  };
+  assert.equal(fpOf(sdLegacy), fpOf(sdWithH3Fields), "steadydancer fingerprint must remain 100% backward-compatible");
+
+  // 3. minimax_h3: H3 fields change fingerprint, Wan-only fields do NOT
+  const h3Base = {
+    id: "mt",
+    type: "motion_transfer",
+    data: {
+      config: {
+        engine: "minimax_h3",
+        resolution: "480p",
+        stepsMode: "turbo",
+        useControlNet: false,
+        latentUpscale: false,
+        maxSegmentSec: 5,
+        segmentOverlapSec: 0,
+      },
+    },
+  };
+  const fpH3Base = fpOf(h3Base);
+  const h3WanNoise = {
+    id: "mt",
+    type: "motion_transfer",
+    data: {
+      config: {
+        ...h3Base.data.config,
+        steps: 24,
+        mode: "mix",
+        faceStrength: 0.4,
+        stylePreset: "anime",
+        poseSmooth: false,
+        retargetPose: true,
+        maskExpandPx: 48,
+        useRelightLora: true,
+        poseStrengthSpatial: 1.8,
+        poseStrengthTemporal: 0.3,
+      },
+    },
+  };
+  assert.equal(fpOf(h3WanNoise), fpH3Base, "Wan-only fields must NOT change minimax_h3 fingerprint");
+
+  assert.notEqual(
+    fpOf({ ...h3Base, data: { config: { ...h3Base.data.config, stepsMode: "refine" } } }),
+    fpH3Base,
+    "changing stepsMode must change minimax_h3 fingerprint"
+  );
+  assert.notEqual(
+    fpOf({ ...h3Base, data: { config: { ...h3Base.data.config, useControlNet: true } } }),
+    fpH3Base,
+    "changing useControlNet must change minimax_h3 fingerprint"
+  );
+  assert.notEqual(
+    fpOf({ ...h3Base, data: { config: { ...h3Base.data.config, latentUpscale: true } } }),
+    fpH3Base,
+    "changing latentUpscale must change minimax_h3 fingerprint"
+  );
+
+  // 4. minimax_h3_video ignores irrelevant port edges depending on mode
+  const allEdges = [
+    { id: "ep", source: "p", sourceHandle: "out", target: "h3", targetHandle: "prompt" },
+    { id: "es", source: "s", sourceHandle: "image", target: "h3", targetHandle: "startFrame" },
+    { id: "ee", source: "e", sourceHandle: "image", target: "h3", targetHandle: "endFrame" },
+    { id: "er", source: "r", sourceHandle: "images", target: "h3", targetHandle: "refImages" },
+    { id: "ev", source: "v", sourceHandle: "video", target: "h3", targetHandle: "refVideo" },
+    { id: "ea", source: "a", sourceHandle: "audio", target: "h3", targetHandle: "refAudio" },
+  ];
+  const up1 = {
+    p: { out: "hello" },
+    s: { image: charImg },
+    e: { image: endImg },
+    r: { images: [refImg] },
+    v: { video: drvVid },
+    a: { audio: refAud },
+  };
+  const upMutatedRefs = { ...up1, r: { images: [charImg, refImg] }, v: { video: endImg }, a: { audio: charImg } };
+  const upMutatedFrames = { ...up1, s: { image: refImg }, e: { image: charImg } };
+
+  const nodeI2v = { id: "h3", type: "minimax_h3_video", data: { config: { mode: "i2v" } } };
+  assert.equal(
+    fpOf(nodeI2v, allEdges, up1),
+    fpOf(nodeI2v, allEdges, { ...upMutatedRefs, e: { image: charImg } }),
+    "i2v must ignore endFrame, refImages, refVideo, refAudio"
+  );
+
+  const nodeFlf2v = { id: "h3", type: "minimax_h3_video", data: { config: { mode: "flf2v" } } };
+  assert.equal(
+    fpOf(nodeFlf2v, allEdges, up1),
+    fpOf(nodeFlf2v, allEdges, upMutatedRefs),
+    "flf2v must ignore refImages, refVideo, refAudio"
+  );
+  assert.notEqual(
+    fpOf(nodeFlf2v, allEdges, up1),
+    fpOf(nodeFlf2v, allEdges, upMutatedFrames),
+    "flf2v must reflect startFrame/endFrame changes"
+  );
+
+  const nodeR2v = { id: "h3", type: "minimax_h3_video", data: { config: { mode: "r2v" } } };
+  assert.equal(
+    fpOf(nodeR2v, allEdges, up1),
+    fpOf(nodeR2v, allEdges, upMutatedFrames),
+    "r2v must ignore startFrame and endFrame"
+  );
+  assert.notEqual(
+    fpOf(nodeR2v, allEdges, up1),
+    fpOf(nodeR2v, allEdges, upMutatedRefs),
+    "r2v must reflect refImages/refVideo/refAudio changes"
+  );
+});
+
+test("motion_transfer(engine=minimax_h3) runner: up to 9 multi-view uploads, 95 MiB multi-file preflight, 24fps 5s segmentation, <Video 1> guardrail, checkpoint cache & lossless audio mux", async (t) => {
+  const dir = makeTempDir("gf-h3-mt-run-");
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+
+  const store = new FlowStore(dir);
+  store.updateSettings({
+    remoteWorkerUrl: "http://127.0.0.1:8788",
+    remoteWorkerToken: "h3_mt_tok_1234",
+    remoteWorkerAllowedGpus: ["L4", "A100", "G4"],
+    remoteWorkerMonthlyCuCap: 160,
+    remoteWorkerReleaseAfterRun: false,
+  });
+  const wfStore = new FlowWorkflowStore(dir);
+
+  // Create 11 distinct image files (1 primary + 10 aux -> capped at 9 total: character, auxCharacter, auxCharacter_1..7)
+  const imgs = [];
+  for (let i = 0; i < 11; i += 1) {
+    const p = path.join(dir, `view_${i}.png`);
+    fs.writeFileSync(p, Buffer.from(`png-view-${i}`));
+    imgs.push(p);
+  }
+  const drvVid = path.join(dir, "dance_14s.mp4");
+  fs.writeFileSync(drvVid, Buffer.from("dance-14s-mp4"));
+
+  const wf = wfStore.saveWorkflow({
+    name: "MiniMax-H3 Multi-View Segmented Motion Transfer",
+    nodes: [
+      { id: "m_primary", type: "media", position: { x: 0, y: 0 }, data: { config: { mediaPaths: [imgs[0]] } } },
+      { id: "m_aux1", type: "media", position: { x: 0, y: 120 }, data: { config: { mediaPaths: imgs.slice(1, 6), mode: "list" } } },
+      { id: "m_aux2", type: "media", position: { x: 0, y: 240 }, data: { config: { mediaPaths: imgs.slice(6, 11), mode: "list" } } },
+      { id: "v_drv", type: "video_input", position: { x: 0, y: 360 }, data: { config: { videoPath: drvVid, precompress: false } } },
+      {
+        id: "mt",
+        type: "motion_transfer",
+        position: { x: 300, y: 120 },
+        data: {
+          config: {
+            engine: "minimax_h3",
+            prompt: "anime stage spotlight",
+            resolution: "576p",
+            stepsMode: "turbo",
+            useControlNet: true,
+            controlNetStrength: 0.9,
+            latentUpscale: true,
+            autoSplit: true,
+            preserveAudio: true,
+            precompress: false,
+          },
+        },
+      },
+    ],
+    edges: [
+      { id: "e_c", source: "m_primary", sourceHandle: "image", target: "mt", targetHandle: "character" },
+      { id: "e_a1", source: "m_aux1", sourceHandle: "images", target: "mt", targetHandle: "auxCharacter" },
+      { id: "e_a2", source: "m_aux2", sourceHandle: "images", target: "mt", targetHandle: "auxCharacter" },
+      { id: "e_v", source: "v_drv", sourceHandle: "video", target: "mt", targetHandle: "drivingVideo" },
+    ],
+  });
+
+  const submitted = [];
+  const muxCalls = [];
+  const concatCalls = [];
+  let failSeg2Once = true;
+
+  const runner = new FlowWorkflowRunner({
+    store,
+    workflowStore: wfStore,
+    jobRunner: { enqueue() { throw new Error("unexpected"); }, waitForJob: async () => ({}) },
+    sceneCutDetector: async () => ({
+      duration: 14.0, // with maxSegmentSec=5 -> 3 segments (~4.67s each, all <=5s)
+      hasAudio: true,
+      width: 1024,
+      height: 576,
+      sceneCuts: [],
+      motionCurve: [],
+    }),
+    videoSlicer: async ({ outputPath, startSec, durationSec }) => {
+      fs.mkdirSync(path.dirname(outputPath), { recursive: true });
+      fs.writeFileSync(outputPath, Buffer.from(`slice:${startSec}:${durationSec}`));
+      return { outputPath, startSec, durationSec, bytes: 20 };
+    },
+    lastFrameExtractor: async () => {
+      throw new Error("MiniMax-H3 must NEVER invoke Wan start_ref_image lastFrameExtractor!");
+    },
+    videoConcatenator: async ({ videoPaths, outputPath }) => {
+      concatCalls.push(videoPaths.slice());
+      fs.mkdirSync(path.dirname(outputPath), { recursive: true });
+      fs.writeFileSync(outputPath, Buffer.from(`concat:${videoPaths.length}`));
+      return { outputPath, engine: "mock", clipCount: videoPaths.length };
+    },
+    audioMuxer: async ({ videoPath, audioSourcePath, outputPath }) => {
+      muxCalls.push({ videoPath, audioSourcePath, outputPath });
+      return { outputPath, audioMuxed: true, audioCodec: "copy" };
+    },
+    remoteWorkerClientFactory: () => ({
+      async healthCheck() {
+        return {
+          ok: true,
+          gpuName: "NVIDIA L4",
+          vramTotalGb: 24,
+          capabilities: ["minimax_h3"],
+          workerFeatures: ["start_ref_image"], // even if advertised, H3 must ignore it
+        };
+      },
+      async submitJob({ taskType, idempotencyKey, params, files }) {
+        submitted.push({ taskType, idempotencyKey, params, files: { ...files } });
+        if (submitted.length === 2 && failSeg2Once) {
+          failSeg2Once = false;
+          throw new FlowStoreError("REMOTE_WORKER_DISCONNECTED", "模拟第 2 段断线");
+        }
+        return { jobId: `job_h3_${submitted.length}`, status: "queued" };
+      },
+      async pollJobUntilDone(jobId) {
+        return { jobId, status: "completed", progress: 100, runtimeSec: 15, outputMeta: { mimeType: "video/mp4" } };
+      },
+      async downloadArtifact(jobId, destPath) {
+        fs.mkdirSync(path.dirname(destPath), { recursive: true });
+        fs.writeFileSync(destPath, Buffer.from(`h3-seg:${jobId}`));
+        return { path: destPath, bytes: 16 };
+      },
+      async cancelJob() { return { ok: true }; },
+      async shutdown() { return { ok: true }; },
+    }),
+  });
+
+  // Attempt 1: seg0 completes & caches, seg1 disconnects -> waiting_worker
+  const run1 = runner.startRun({ workflowId: wf.id }).run;
+  const paused = await runner.waitForRun(run1.id, 5000);
+  assert.equal(paused.run.status, "waiting_worker", paused.run.error);
+  assert.equal(paused.run.nodeStates.mt.outputs.completedSegmentCount, 1);
+  assert.equal(paused.run.nodeStates.mt.outputs.totalSegmentCount, 3);
+  assert.deepEqual(paused.run.nodeStates.mt.outputs.requiredCapabilities, ["minimax_h3"]);
+
+  // Resume: seg0 hits checkpoint cache, seg1 & seg2 complete, concat + lossless audio mux
+  const done = await runner.waitForRun(runner.resumeRun({ runId: run1.id }).run.id, 5000);
+  assert.equal(done.run.status, "completed", done.run.error);
+  assert.equal(submitted.length, 4); // seg0(ok), seg1(fail), seg1(ok), seg2(ok)
+  assert.equal(done.run.nodeStates.mt.outputs.segmentCount, 3);
+  assert.equal(done.run.nodeStates.mt.outputs.cachedSegmentCount, 1);
+  assert.equal(done.run.nodeStates.mt.outputs.audioMuxed, true);
+  assert.equal(concatCalls.length, 1);
+  assert.equal(concatCalls[0].length, 3);
+  assert.equal(muxCalls.length, 1);
+  assert.equal(muxCalls[0].audioSourcePath, drvVid);
+
+  for (const call of submitted) {
+    assert.equal(call.taskType, "motion_transfer");
+    assert.equal(call.params.engine, "minimax_h3");
+    assert.equal(call.params.fps, 24);
+    assert.equal(call.params.refImageCount, 9);
+    assert.ok(call.params.prompt.includes("<Video 1>"), "guardrail must reference <Video 1>");
+    assert.ok(call.params.prompt.includes("anime stage spotlight"));
+    assert.equal(call.params.hasStartRefImage, undefined);
+    assert.equal(call.files.startRefImage, undefined);
+    // P1-1: Runner sends exact unaligned 24fps frame count (NOT pre-aligned 5+17*k) so Worker pads tail statically & trims back without A/V drift
+    assert.ok(
+      call.params.targetOutFrames >= 100 && call.params.targetOutFrames <= 120,
+      `expected exact ~4.67s*24=112 unaligned frames, got ${call.params.targetOutFrames}`
+    );
+    // Exact 9 multipart image keys: character, auxCharacter, auxCharacter_1..7
+    const expectedKeys = [
+      "character",
+      "auxCharacter",
+      "auxCharacter_1",
+      "auxCharacter_2",
+      "auxCharacter_3",
+      "auxCharacter_4",
+      "auxCharacter_5",
+      "auxCharacter_6",
+      "auxCharacter_7",
+    ];
+    for (let k = 0; k < expectedKeys.length; k += 1) {
+      assert.equal(call.files[expectedKeys[k]], imgs[k], `Expected ${expectedKeys[k]} to map to imgs[${k}]`);
+    }
+    assert.equal(call.files.auxCharacter_8, undefined, "Must cap total reference images at 9");
+  }
+
+  // Multi-file aggregate size > 95 MiB preflight check on non-loopback Tunnel URL
+  store.updateSettings({ remoteWorkerUrl: "https://h3-demo.trycloudflare.com" });
+  const bigA = path.join(dir, "big_a.png");
+  const bigB = path.join(dir, "big_b.png");
+  const bigVid = path.join(dir, "big_drv.mp4");
+  // 3 files x 35 MiB = 105 MiB > 95 MiB (each individually < 95 MiB!)
+  for (const fp of [bigA, bigB, bigVid]) {
+    const fd = fs.openSync(fp, "w");
+    fs.ftruncateSync(fd, 35 * 1024 * 1024);
+    fs.closeSync(fd);
+  }
+  let oversizeHealthCalls = 0;
+  const oversizeRunner = new FlowWorkflowRunner({
+    store,
+    workflowStore: wfStore,
+    jobRunner: { enqueue() { throw new Error("unexpected"); }, waitForJob: async () => ({}) },
+    remoteWorkerClientFactory: () => ({
+      async healthCheck() {
+        oversizeHealthCalls += 1;
+        return { ok: true, gpuName: "NVIDIA L4", capabilities: ["minimax_h3"] };
+      },
+    }),
+  });
+  const wfOversize = wfStore.saveWorkflow({
+    name: "H3 Oversize Multi-File Preflight",
+    nodes: [
+      { id: "c1", type: "media", position: { x: 0, y: 0 }, data: { config: { mediaPaths: [bigA] } } },
+      { id: "c2", type: "media", position: { x: 0, y: 100 }, data: { config: { mediaPaths: [bigB] } } },
+      { id: "v1", type: "video_input", position: { x: 0, y: 200 }, data: { config: { videoPath: bigVid, precompress: false } } },
+      { id: "mt", type: "motion_transfer", position: { x: 240, y: 100 }, data: { config: { engine: "minimax_h3", autoSplit: false, precompress: false } } },
+    ],
+    edges: [
+      { id: "e1", source: "c1", sourceHandle: "image", target: "mt", targetHandle: "character" },
+      { id: "e2", source: "c2", sourceHandle: "image", target: "mt", targetHandle: "auxCharacter" },
+      { id: "e3", source: "v1", sourceHandle: "video", target: "mt", targetHandle: "drivingVideo" },
+    ],
+  });
+  const ovRes = await oversizeRunner.waitForRun(oversizeRunner.startRun({ workflowId: wfOversize.id }).run.id, 5000);
+  assert.equal(ovRes.run.status, "failed");
+  assert.equal(ovRes.run.errorCode, "REMOTE_PAYLOAD_TOO_LARGE");
+  assert.equal(oversizeHealthCalls, 0, "Aggregate 95 MiB preflight must fail before healthCheck/submitJob");
+});
+
+test("minimax_h3_video runner: r2v (multi refImages + refVideo + refAudio + 95 MiB preflight + separate audio download & cache check), flf2v (valid + missing endFrame error), and i2v", async (t) => {
+  const submitted = [];
+  const downloadKinds = [];
+
+  const { dir, store, workflowStore, runner } = setupRunnerEnv(t, {
+    remoteWorkerClientFactory: () => ({
+      async healthCheck() {
+        return { ok: true, gpuName: "NVIDIA A100-SXM4-40GB", vramTotalGb: 40, capabilities: ["minimax_h3"] };
+      },
+      async submitJob({ taskType, idempotencyKey, params, files }) {
+        const jobId = `rj_h3v_${submitted.length + 1}`;
+        submitted.push({ jobId, taskType, idempotencyKey, params, files: { ...files } });
+        return { jobId, status: "queued" };
+      },
+      async pollJobUntilDone(jobId) {
+        return {
+          jobId,
+          status: "completed",
+          progress: 100,
+          runtimeSec: 18,
+          hasAudio: true,
+          outputMeta: {
+            filename: "out_h3.mp4",
+            mimeType: "video/mp4",
+            sha256: crypto.createHash("sha256").update(`primary:${jobId}`).digest("hex"),
+            hasAudio: true,
+            audioFilename: "out_h3_audio.flac",
+            audioMimeType: "audio/flac",
+            audioSha256: crypto.createHash("sha256").update(`audio:${jobId}`).digest("hex"),
+          },
+        };
+      },
+      async downloadArtifact(jobId, destPath, { kind = "primary" } = {}) {
+        downloadKinds.push({ jobId, kind, destPath });
+        fs.mkdirSync(path.dirname(destPath), { recursive: true });
+        const buf = Buffer.from(`${kind}:${jobId}`);
+        fs.writeFileSync(destPath, buf);
+        return {
+          path: destPath,
+          bytes: buf.length,
+          sha256: crypto.createHash("sha256").update(buf).digest("hex"),
+        };
+      },
+      async cancelJob() { return { ok: true }; },
+      async shutdown() { return { ok: true }; },
+    }),
+  });
+  store.updateSettings({ remoteWorkerAllowedGpus: ["L4", "A100", "G4"] });
+
+  const img1 = path.join(dir, "ref1.png");
+  const img2 = path.join(dir, "ref2.png");
+  const refVid = path.join(dir, "ref_motion.mp4");
+  const refAud = path.join(dir, "ref_voice.wav");
+  fs.writeFileSync(img1, Buffer.from("img1"));
+  fs.writeFileSync(img2, Buffer.from("img2"));
+  fs.writeFileSync(refVid, Buffer.from("ref-vid"));
+  fs.writeFileSync(refAud, Buffer.from("ref-aud"));
+
+  // 1. r2v mode: refImages + refVideo + refAudio + primary video + separated audio track + getOutputFilePaths cache check
+  const wfR2v = workflowStore.saveWorkflow({
+    name: "H3 R2V Full Test",
+    nodes: [
+      { id: "p", type: "prompt", position: { x: 0, y: 0 }, data: { config: { text: "<Image 1> talking in rain" } } },
+      { id: "m", type: "media", position: { x: 0, y: 100 }, data: { config: { mediaPaths: [img1, img2], mode: "list" } } },
+      { id: "v", type: "video_input", position: { x: 0, y: 200 }, data: { config: { videoPath: refVid, precompress: false } } },
+      { id: "s", type: "prompt", position: { x: 0, y: 300 }, data: { config: { text: "unused" } } },
+      { id: "h3", type: "minimax_h3_video", position: { x: 260, y: 120 }, data: { config: { mode: "r2v", resolution: "576p", durationSec: 8, stepsMode: "turbo_4", latentUpscale: true, precompress: false } } },
+      { id: "out_v", type: "output", position: { x: 520, y: 80 }, data: { config: { label: "Video" } } },
+      { id: "out_a", type: "output", position: { x: 520, y: 220 }, data: { config: { label: "Audio" } } },
+    ],
+    edges: [
+      { id: "e1", source: "p", sourceHandle: "out", target: "h3", targetHandle: "prompt" },
+      { id: "e2", source: "m", sourceHandle: "images", target: "h3", targetHandle: "refImages" },
+      { id: "e3", source: "v", sourceHandle: "video", target: "h3", targetHandle: "refVideo" },
+      { id: "e4", source: "h3", sourceHandle: "video", target: "out_v", targetHandle: "media" },
+      { id: "e5", source: "h3", sourceHandle: "audio", target: "out_a", targetHandle: "media" },
+    ],
+  });
+
+  // Also test refAudio wired via bgm_gen output (or tts/sfx audio output) -> let's inject a completed bgm_gen node or test with a direct mock audio node via sfx/bgm
+  const rR2v = await runner.waitForRun(runner.startRun({ workflowId: wfR2v.id }).run.id, 5000);
+  assert.equal(rR2v.run.status, "completed", rR2v.run.error);
+  assert.equal(submitted.length, 1);
+  assert.equal(submitted[0].taskType, "minimax_h3_video");
+  assert.equal(submitted[0].params.mode, "r2v");
+  assert.equal(submitted[0].params.durationSec, 8);
+  assert.equal(submitted[0].params.refImageCount, 2);
+  assert.equal(submitted[0].files.refImage_0, img1);
+  assert.equal(submitted[0].files.refImage_1, img2);
+  assert.equal(submitted[0].files.refVideo, refVid);
+
+  const h3Out = rR2v.run.nodeStates.h3.outputs;
+  assert.ok(h3Out.video && fs.existsSync(h3Out.video));
+  assert.ok(h3Out.audio && fs.existsSync(h3Out.audio));
+  assert.ok(h3Out.audio.endsWith(".flac"), `Expected .flac audio output, got ${h3Out.audio}`);
+  assert.deepEqual(
+    downloadKinds.map((d) => d.kind),
+    ["primary", "audio"]
+  );
+  assert.equal(rR2v.run.nodeStates.out_a.outputs.mediaType, "audio");
+  assert.equal(workflowStore.isRecordedWorkflowMedia(h3Out.audio), true);
+
+  // Cache hit when both video & audio exist
+  const rR2vCached = await runner.waitForRun(runner.startRun({ workflowId: wfR2v.id }).run.id, 5000);
+  assert.equal(rR2vCached.run.status, "completed");
+  assert.equal(rR2vCached.run.nodeStates.h3.cached, true);
+  assert.equal(submitted.length, 1);
+
+  // Deleting separated audio file MUST invalidate cache (proves getOutputFilePaths tracks outputs.audio!)
+  fs.unlinkSync(h3Out.audio);
+  const rR2vMiss = await runner.waitForRun(runner.startRun({ workflowId: wfR2v.id }).run.id, 5000);
+  assert.equal(rR2vMiss.run.status, "completed");
+  assert.equal(rR2vMiss.run.nodeStates.h3.cached, false);
+  assert.equal(submitted.length, 2);
+
+  // 1b. r2v with refAudio wired from a bgm_gen node + 95 MiB preflight on non-loopback URL
+  const wfR2vAudio = workflowStore.saveWorkflow({
+    name: "H3 R2V With refAudio",
+    nodes: [
+      { id: "m", type: "media", position: { x: 0, y: 0 }, data: { config: { mediaPaths: [img1], mode: "list" } } },
+      { id: "bgm", type: "bgm_gen", position: { x: 0, y: 120 }, data: { config: { prompt: "voice ref" } } },
+      { id: "h3", type: "minimax_h3_video", position: { x: 260, y: 60 }, data: { config: { mode: "r2v", prompt: "speak clearly", precompress: false } } },
+    ],
+    edges: [
+      { id: "e1", source: "m", sourceHandle: "images", target: "h3", targetHandle: "refImages" },
+      { id: "e2", source: "bgm", sourceHandle: "audio", target: "h3", targetHandle: "refAudio" },
+    ],
+  });
+  // Use a dedicated runner whose healthCheck supports both bgm_gen and minimax_h3
+  const r2vAudioSubmitted = [];
+  const r2vAudioRunner = new FlowWorkflowRunner({
+    store,
+    workflowStore,
+    jobRunner: { enqueue() { throw new Error("unexpected"); }, waitForJob: async () => ({}) },
+    remoteWorkerClientFactory: () => ({
+      async healthCheck() {
+        return { ok: true, gpuName: "NVIDIA A100", vramTotalGb: 40, capabilities: ["bgm_gen", "minimax_h3"] };
+      },
+      async submitJob({ taskType, params, files }) {
+        const jobId = `rj_ra_${r2vAudioSubmitted.length + 1}_${taskType}`;
+        r2vAudioSubmitted.push({ jobId, taskType, params, files: { ...files } });
+        return { jobId, status: "queued" };
+      },
+      async pollJobUntilDone(jobId) {
+        const isBgm = jobId.includes("bgm_gen");
+        return {
+          jobId,
+          status: "completed",
+          progress: 100,
+          runtimeSec: 5,
+          outputMeta: isBgm
+            ? { filename: "ref.wav", mimeType: "audio/wav" }
+            : { filename: "vid.mp4", mimeType: "video/mp4", hasAudio: true, audioFilename: "aud.wav", audioMimeType: "audio/wav" },
+        };
+      },
+      async downloadArtifact(jobId, destPath) {
+        fs.mkdirSync(path.dirname(destPath), { recursive: true });
+        fs.writeFileSync(destPath, Buffer.from(`data:${jobId}`));
+        return { path: destPath, bytes: 12 };
+      },
+      async cancelJob() { return { ok: true }; },
+      async shutdown() { return { ok: true }; },
+    }),
+  });
+  const rRa = await r2vAudioRunner.waitForRun(r2vAudioRunner.startRun({ workflowId: wfR2vAudio.id }).run.id, 5000);
+  assert.equal(rRa.run.status, "completed", rRa.run.error);
+  const h3SubWithAudio = r2vAudioSubmitted.find((j) => j.taskType === "minimax_h3_video");
+  assert.ok(h3SubWithAudio.files.refAudio, "r2v must upload wired refAudio file");
+  assert.equal(h3SubWithAudio.files.refImage_0, img1);
+
+  // 1c. r2v 95 MiB preflight rejection on non-loopback URL
+  const hugeRef1 = path.join(dir, "huge_ref1.png");
+  const hugeRef2 = path.join(dir, "huge_ref2.mp4");
+  for (const fp of [hugeRef1, hugeRef2]) {
+    const fd = fs.openSync(fp, "w");
+    fs.ftruncateSync(fd, 50 * 1024 * 1024); // 2 * 50 = 100 MiB > 95 MiB
+    fs.closeSync(fd);
+  }
+  store.updateSettings({ remoteWorkerUrl: "https://h3-r2v.trycloudflare.com" });
+  const wfR2vBig = workflowStore.saveWorkflow({
+    name: "H3 R2V Oversize",
+    nodes: [
+      { id: "m", type: "media", position: { x: 0, y: 0 }, data: { config: { mediaPaths: [hugeRef1], mode: "list" } } },
+      { id: "v", type: "video_input", position: { x: 0, y: 100 }, data: { config: { videoPath: hugeRef2, precompress: false } } },
+      { id: "h3", type: "minimax_h3_video", position: { x: 240, y: 50 }, data: { config: { mode: "r2v", precompress: false } } },
+    ],
+    edges: [
+      { id: "e1", source: "m", sourceHandle: "images", target: "h3", targetHandle: "refImages" },
+      { id: "e2", source: "v", sourceHandle: "video", target: "h3", targetHandle: "refVideo" },
+    ],
+  });
+  const rBig = await runner.waitForRun(runner.startRun({ workflowId: wfR2vBig.id }).run.id, 5000);
+  assert.equal(rBig.run.status, "failed");
+  assert.equal(rBig.run.errorCode, "REMOTE_PAYLOAD_TOO_LARGE");
+  store.updateSettings({ remoteWorkerUrl: "http://127.0.0.1:8788" });
+
+  // 2. flf2v mode: startFrame + endFrame succeeds; missing endFrame fails cleanly with INVALID_ARGUMENT
+  const wfFlf2vOk = workflowStore.saveWorkflow({
+    name: "H3 FLF2V Valid",
+    nodes: [
+      { id: "m1", type: "media", position: { x: 0, y: 0 }, data: { config: { mediaPaths: [img1], mode: "single" } } },
+      { id: "m2", type: "media", position: { x: 0, y: 100 }, data: { config: { mediaPaths: [img2], mode: "single" } } },
+      { id: "h3", type: "minimax_h3_video", position: { x: 240, y: 50 }, data: { config: { mode: "flf2v", prompt: "smooth morph", stepsMode: "turbo_8" } } },
+    ],
+    edges: [
+      { id: "e1", source: "m1", sourceHandle: "image", target: "h3", targetHandle: "startFrame" },
+      { id: "e2", source: "m2", sourceHandle: "image", target: "h3", targetHandle: "endFrame" },
+    ],
+  });
+  const rFlfOk = await runner.waitForRun(runner.startRun({ workflowId: wfFlf2vOk.id }).run.id, 5000);
+  assert.equal(rFlfOk.run.status, "completed", rFlfOk.run.error);
+  const flfSub = submitted[submitted.length - 1];
+  assert.equal(flfSub.params.mode, "flf2v");
+  assert.equal(flfSub.params.stepsMode, "turbo_8");
+  assert.equal(flfSub.files.startFrame, img1);
+  assert.equal(flfSub.files.endFrame, img2);
+
+  const wfFlf2vMissingEnd = workflowStore.saveWorkflow({
+    name: "H3 FLF2V Missing EndFrame",
+    nodes: [
+      { id: "m1", type: "media", position: { x: 0, y: 0 }, data: { config: { mediaPaths: [img1], mode: "single" } } },
+      { id: "h3", type: "minimax_h3_video", position: { x: 240, y: 0 }, data: { config: { mode: "flf2v", prompt: "morph" } } },
+    ],
+    edges: [{ id: "e1", source: "m1", sourceHandle: "image", target: "h3", targetHandle: "startFrame" }],
+  });
+  const subCountBefore = submitted.length;
+  const rFlfErr = await runner.waitForRun(runner.startRun({ workflowId: wfFlf2vMissingEnd.id }).run.id, 5000);
+  assert.equal(rFlfErr.run.status, "failed");
+  assert.equal(rFlfErr.run.errorCode, "INVALID_ARGUMENT");
+  assert.match(rFlfErr.run.error, /endFrame|尾帧/);
+  assert.equal(submitted.length, subCountBefore, "Missing endFrame must fail before calling remote worker");
+
+  // 3. i2v mode
+  const wfI2v = workflowStore.saveWorkflow({
+    name: "H3 I2V Valid",
+    nodes: [
+      { id: "m1", type: "media", position: { x: 0, y: 0 }, data: { config: { mediaPaths: [img1], mode: "single" } } },
+      { id: "h3", type: "minimax_h3_video", position: { x: 240, y: 0 }, data: { config: { mode: "i2v", prompt: "gentle breeze", stepsMode: "native_20" } } },
+    ],
+    edges: [{ id: "e1", source: "m1", sourceHandle: "image", target: "h3", targetHandle: "startFrame" }],
+  });
+  const rI2v = await runner.waitForRun(runner.startRun({ workflowId: wfI2v.id }).run.id, 5000);
+  assert.equal(rI2v.run.status, "completed", rI2v.run.error);
+  const i2vSub = submitted[submitted.length - 1];
+  assert.equal(i2vSub.params.mode, "i2v");
+  assert.equal(i2vSub.params.stepsMode, "native_20");
+  assert.equal(i2vSub.files.startFrame, img1);
+  assert.equal(i2vSub.files.endFrame, undefined);
+});
+
+test("GPU_VRAM_OR_RAM_INSUFFICIENT fail-fast propagation: health preflight (submitCount=0) and synchronous POST /v1/jobs 400", async (t) => {
+  let submitCount = 0;
+  let healthPayload = {
+    ok: true,
+    gpuName: "Tesla T4",
+    vramTotalGb: 15.0,
+    vramFreeGb: 14.5,
+    systemRamGb: 12.7,
+    capabilities: ["minimax_h3"],
+    minimaxH3HardwareOk: false,
+  };
+  let rejectSyncOnSubmit = false;
+  const mockServer = http.createServer((req, res) => {
+    if (req.url === "/v1/health") {
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify(healthPayload));
+      return;
+    }
+    if (req.url === "/v1/jobs" && req.method === "POST") {
+      submitCount += 1;
+      req.resume();
+      req.on("end", () => {
+        if (rejectSyncOnSubmit) {
+          res.writeHead(400, { "content-type": "application/json" });
+          res.end(
+            JSON.stringify({
+              errorCode: "GPU_VRAM_OR_RAM_INSUFFICIENT",
+              error: "[GPU_VRAM_OR_RAM_INSUFFICIENT] 同步硬件预检拒绝：RAM 不足 24 GB",
+            })
+          );
+          return;
+        }
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(JSON.stringify({ jobId: "job_t4_fail", status: "queued" }));
+      });
+      return;
+    }
+    res.writeHead(404);
+    res.end();
+  });
+  await new Promise((resolve) => mockServer.listen(0, "127.0.0.1", resolve));
+  t.after(() => new Promise((resolve) => mockServer.close(resolve)));
+  const addr = mockServer.address();
+  const baseUrl = `http://127.0.0.1:${addr.port}`;
+
+  // 1. Verify RemoteWorkerClient.healthCheck() preserves minimaxH3HardwareOk & systemRamGb
+  const probeClient = new RemoteWorkerClient({ url: baseUrl, token: "tok_t4_failfast" });
+  const h = await probeClient.healthCheck();
+  assert.equal(h.minimaxH3HardwareOk, false);
+  assert.equal(h.systemRamGb, 12.7);
+
+  const { store, workflowStore, runner } = setupRunnerEnv(t, {
+    remoteWorkerClientFactory: (opts) => new RemoteWorkerClient({ ...opts, pollIntervalMs: 10 }),
+  });
+  store.updateSettings({
+    remoteWorkerUrl: baseUrl,
+    remoteWorkerToken: "tok_t4_failfast",
+    remoteWorkerAllowedGpus: ["T4", "L4"],
+  });
+
+  const wf = workflowStore.saveWorkflow({
+    name: "H3 Hardware Fail-Fast",
+    nodes: [
+      { id: "h3", type: "minimax_h3_video", position: { x: 0, y: 0 }, data: { config: { mode: "r2v", prompt: "test fail fast" } } },
+    ],
+    edges: [],
+  });
+
+  // 2. T4 / minimaxH3HardwareOk=false -> Runner fails fast BEFORE submitJob (submitCount === 0)
+  const waitedT4 = await runner.waitForRun(runner.startRun({ workflowId: wf.id }).run.id, 5000);
+  assert.equal(waitedT4.run.status, "failed", "Must fail immediately, never waiting_worker");
+  assert.equal(waitedT4.run.errorCode, "GPU_VRAM_OR_RAM_INSUFFICIENT");
+  assert.equal(waitedT4.run.nodeStates.h3.status, "failed");
+  assert.equal(waitedT4.run.nodeStates.h3.errorCode, "GPU_VRAM_OR_RAM_INSUFFICIENT");
+  assert.equal(submitCount, 0, "Runner must fail fast after /v1/health without calling submitJob");
+
+  // 3. L4 with low system RAM (vramTotalGb=24, minimaxH3HardwareOk=false) -> still fails fast before submitJob
+  healthPayload = {
+    ok: true,
+    gpuName: "NVIDIA L4",
+    vramTotalGb: 24.0,
+    vramFreeGb: 22.0,
+    systemRamGb: 16.0,
+    capabilities: ["minimax_h3"],
+    minimaxH3HardwareOk: false,
+  };
+  const waitedLowRam = await runner.waitForRun(runner.startRun({ workflowId: wf.id }).run.id, 5000);
+  assert.equal(waitedLowRam.run.status, "failed");
+  assert.equal(waitedLowRam.run.errorCode, "GPU_VRAM_OR_RAM_INSUFFICIENT");
+  assert.equal(submitCount, 0);
+
+  // 4. Synchronous HTTP 400 GPU_VRAM_OR_RAM_INSUFFICIENT from POST /v1/jobs (e.g. legacy health omitting minimaxH3HardwareOk)
+  healthPayload = {
+    ok: true,
+    gpuName: "NVIDIA L4",
+    vramTotalGb: 24.0,
+    vramFreeGb: 22.0,
+    capabilities: ["minimax_h3"],
+  };
+  rejectSyncOnSubmit = true;
+  const waitedSync400 = await runner.waitForRun(runner.startRun({ workflowId: wf.id }).run.id, 5000);
+  assert.equal(waitedSync400.run.status, "failed");
+  assert.equal(waitedSync400.run.errorCode, "GPU_VRAM_OR_RAM_INSUFFICIENT");
+  assert.equal(submitCount, 1, "POST /v1/jobs sync 400 must fail fast without retrying");
+});
+
+test("P1-1 & P2-1: MiniMax-H3 4.0s segment forwards exact targetOutFrames=96 and wan22_animate normalizes 576p/768p to 480p/720p", async (t) => {
+  const dir = makeTempDir("gf-p1p2-");
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const store = new FlowStore(dir);
+  store.updateSettings({
+    remoteWorkerUrl: "http://127.0.0.1:8788",
+    remoteWorkerToken: "tok_p1p2",
+    remoteWorkerAllowedGpus: ["L4"],
+  });
+  const wfStore = new FlowWorkflowStore(dir);
+  const charImg = path.join(dir, "char.png");
+  const drvVid = path.join(dir, "dance_8s.mp4");
+  fs.writeFileSync(charImg, Buffer.from("png"));
+  fs.writeFileSync(drvVid, Buffer.from("mp4"));
+
+  const submitted = [];
+  const runner = new FlowWorkflowRunner({
+    store,
+    workflowStore: wfStore,
+    jobRunner: { enqueue() { throw new Error("unexpected"); }, waitForJob: async () => ({}) },
+    sceneCutDetector: async () => ({ duration: 8.0, hasAudio: false, width: 864, height: 480, sceneCuts: [4.0], motionCurve: [] }),
+    videoSlicer: async ({ outputPath, startSec, durationSec }) => {
+      fs.mkdirSync(path.dirname(outputPath), { recursive: true });
+      fs.writeFileSync(outputPath, Buffer.from(`slice:${startSec}:${durationSec}`));
+      return { outputPath, startSec, durationSec, bytes: 16 };
+    },
+    videoConcatenator: async ({ outputPath, videoPaths }) => {
+      fs.mkdirSync(path.dirname(outputPath), { recursive: true });
+      fs.writeFileSync(outputPath, Buffer.from(`concat:${videoPaths.length}`));
+      return { outputPath, engine: "mock", clipCount: videoPaths.length };
+    },
+    videoPrecompressor: async ({ inputPath }) => ({ outputPath: inputPath }),
+    remoteWorkerClientFactory: () => ({
+      async healthCheck() {
+        return { ok: true, gpuName: "NVIDIA L4", vramTotalGb: 24, systemRamGb: 53, minimaxH3HardwareOk: true, capabilities: ["minimax_h3", "motion_transfer"] };
+      },
+      async submitJob({ params }) {
+        submitted.push(params);
+        return { jobId: `j_${submitted.length}`, status: "queued" };
+      },
+      async pollJobUntilDone(jobId) {
+        return { jobId, status: "completed", progress: 100, runtimeSec: 2, outputMeta: { mimeType: "video/mp4" } };
+      },
+      async downloadArtifact(_jobId, destPath) {
+        fs.mkdirSync(path.dirname(destPath), { recursive: true });
+        fs.writeFileSync(destPath, Buffer.from("mp4-out"));
+        return { path: destPath, bytes: 7 };
+      },
+      async cancelJob() { return { ok: true }; },
+      async shutdown() { return { ok: true }; },
+    }),
+  });
+
+  // 1. MiniMax-H3 two 4.0s segments -> exact targetOutFrames=96 (NOT 107 or 90)
+  const wfH3 = wfStore.saveWorkflow({
+    name: "H3 4s Exact Frame Count",
+    nodes: [
+      { id: "c1", type: "media", position: { x: 0, y: 0 }, data: { config: { mediaPaths: [charImg] } } },
+      { id: "v1", type: "video_input", position: { x: 0, y: 100 }, data: { config: { videoPath: drvVid, precompress: false } } },
+      { id: "mt", type: "motion_transfer", position: { x: 240, y: 50 }, data: { config: { engine: "minimax_h3", maxSegmentSec: 5, autoSplit: true, preserveAudio: false, precompress: false } } },
+    ],
+    edges: [
+      { id: "e1", source: "c1", sourceHandle: "image", target: "mt", targetHandle: "character" },
+      { id: "e2", source: "v1", sourceHandle: "video", target: "mt", targetHandle: "drivingVideo" },
+    ],
+  });
+  const rH3 = await runner.waitForRun(runner.startRun({ workflowId: wfH3.id }).run.id, 5000);
+  assert.equal(rH3.run.status, "completed", rH3.run.error);
+  assert.equal(submitted.length, 2);
+  assert.equal(submitted[0].targetOutFrames, 96);
+  assert.equal(submitted[1].targetOutFrames, 96);
+
+  // 2. wan22_animate with resolution="768p" -> normalized to "720p"; resolution="576p" -> normalized to "480p"
+  const wfWan768 = wfStore.saveWorkflow({
+    name: "Wan 768p Normalize",
+    nodes: [
+      { id: "c1", type: "media", position: { x: 0, y: 0 }, data: { config: { mediaPaths: [charImg] } } },
+      { id: "v1", type: "video_input", position: { x: 0, y: 100 }, data: { config: { videoPath: drvVid, precompress: false } } },
+      { id: "mt", type: "motion_transfer", position: { x: 240, y: 50 }, data: { config: { engine: "wan22_animate", resolution: "768p", autoSplit: false, preserveAudio: false, precompress: false } } },
+    ],
+    edges: [
+      { id: "e1", source: "c1", sourceHandle: "image", target: "mt", targetHandle: "character" },
+      { id: "e2", source: "v1", sourceHandle: "video", target: "mt", targetHandle: "drivingVideo" },
+    ],
+  });
+  const rWan768 = await runner.waitForRun(runner.startRun({ workflowId: wfWan768.id }).run.id, 5000);
+  assert.equal(rWan768.run.status, "completed", rWan768.run.error);
+  assert.equal(submitted[submitted.length - 1].resolution, "720p");
+
+  const wfWan576 = wfStore.saveWorkflow({
+    name: "Wan 576p Normalize",
+    nodes: [
+      { id: "c1", type: "media", position: { x: 0, y: 0 }, data: { config: { mediaPaths: [charImg] } } },
+      { id: "v1", type: "video_input", position: { x: 0, y: 100 }, data: { config: { videoPath: drvVid, precompress: false } } },
+      { id: "mt", type: "motion_transfer", position: { x: 240, y: 50 }, data: { config: { engine: "wan22_animate", resolution: "576p", autoSplit: false, preserveAudio: false, precompress: false } } },
+    ],
+    edges: [
+      { id: "e1", source: "c1", sourceHandle: "image", target: "mt", targetHandle: "character" },
+      { id: "e2", source: "v1", sourceHandle: "video", target: "mt", targetHandle: "drivingVideo" },
+    ],
+  });
+  const rWan576 = await runner.waitForRun(runner.startRun({ workflowId: wfWan576.id }).run.id, 5000);
+  assert.equal(rWan576.run.status, "completed", rWan576.run.error);
+  assert.equal(submitted[submitted.length - 1].resolution, "480p");
 });

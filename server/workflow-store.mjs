@@ -41,6 +41,7 @@ const NODE_ID_PREFIX = Object.freeze({
   video_upscale: "upscale",
   video_input: "vin",
   motion_transfer: "motionx",
+  minimax_h3_video: "h3vid",
   sfx_gen: "sfx",
   tts_lipsync: "lip",
   video_matting: "matte",

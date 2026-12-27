@@ -22,24 +22,50 @@ function findChromiumExecutable() {
   const envPath =
     process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH ||
     process.env.CHROMIUM_EXECUTABLE_PATH ||
-    process.env.CHROME_PATH;
+    process.env.CHROME_PATH ||
+    process.env.GOOGLE_FLOW_CHROME_PATH;
   if (envPath && fs.existsSync(envPath)) return envPath;
 
-  const cacheRoot = path.join(os.homedir(), ".cache", "ms-playwright");
-  if (fs.existsSync(cacheRoot)) {
+  const cacheRoots = [
+    path.join(os.homedir(), ".cache", "ms-playwright"),
+    ...(process.env.LOCALAPPDATA ? [path.join(process.env.LOCALAPPDATA, "ms-playwright")] : []),
+    path.join(os.homedir(), "Library", "Caches", "ms-playwright"),
+  ];
+  for (const cacheRoot of cacheRoots) {
+    if (!fs.existsSync(cacheRoot)) continue;
     const dirs = fs
       .readdirSync(cacheRoot)
       .filter((d) => d.startsWith("chromium-"))
       .sort()
       .reverse();
     for (const dir of dirs) {
-      const candidate = path.join(cacheRoot, dir, "chrome-linux64", "chrome");
-      if (fs.existsSync(candidate)) return candidate;
-      const alt = path.join(cacheRoot, dir, "chrome-linux", "chrome");
-      if (fs.existsSync(alt)) return alt;
+      const candidates = [
+        path.join(cacheRoot, dir, "chrome-linux64", "chrome"),
+        path.join(cacheRoot, dir, "chrome-linux", "chrome"),
+        path.join(cacheRoot, dir, "chrome-win", "chrome.exe"),
+        path.join(cacheRoot, dir, "chrome-win64", "chrome.exe"),
+        path.join(cacheRoot, dir, "chrome-mac-arm64", "Chromium.app", "Contents", "MacOS", "Chromium"),
+        path.join(cacheRoot, dir, "chrome-mac", "Chromium.app", "Contents", "MacOS", "Chromium"),
+      ];
+      for (const candidate of candidates) {
+        if (fs.existsSync(candidate)) return candidate;
+      }
     }
   }
-  throw new Error("Chromium executable not found in ~/.cache/ms-playwright or env");
+
+  if (process.platform === "win32") {
+    const winCandidates = [
+      path.join(process.env.PROGRAMFILES || "C:\\Program Files", "Google", "Chrome", "Application", "chrome.exe"),
+      path.join(process.env["PROGRAMFILES(X86)"] || "C:\\Program Files (x86)", "Google", "Chrome", "Application", "chrome.exe"),
+      process.env.LOCALAPPDATA ? path.join(process.env.LOCALAPPDATA, "Google", "Chrome", "Application", "chrome.exe") : "",
+      path.join(process.env["PROGRAMFILES(X86)"] || "C:\\Program Files (x86)", "Microsoft", "Edge", "Application", "msedge.exe"),
+      path.join(process.env.PROGRAMFILES || "C:\\Program Files", "Microsoft", "Edge", "Application", "msedge.exe"),
+    ].filter(Boolean);
+    for (const candidate of winCandidates) {
+      if (fs.existsSync(candidate)) return candidate;
+    }
+  }
+  throw new Error("Chromium executable not found in ms-playwright cache, system Chrome/Edge, or env");
 }
 
 function buildHostHarnessHtml(studioHtml) {

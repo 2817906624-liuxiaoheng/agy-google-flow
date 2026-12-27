@@ -22,24 +22,50 @@ function findChromiumExecutable() {
   const envPath =
     process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH ||
     process.env.CHROMIUM_EXECUTABLE_PATH ||
-    process.env.CHROME_PATH;
+    process.env.CHROME_PATH ||
+    process.env.GOOGLE_FLOW_CHROME_PATH;
   if (envPath && fs.existsSync(envPath)) return envPath;
 
-  const cacheRoot = path.join(os.homedir(), ".cache", "ms-playwright");
-  if (fs.existsSync(cacheRoot)) {
+  const cacheRoots = [
+    path.join(os.homedir(), ".cache", "ms-playwright"),
+    ...(process.env.LOCALAPPDATA ? [path.join(process.env.LOCALAPPDATA, "ms-playwright")] : []),
+    path.join(os.homedir(), "Library", "Caches", "ms-playwright"),
+  ];
+  for (const cacheRoot of cacheRoots) {
+    if (!fs.existsSync(cacheRoot)) continue;
     const dirs = fs
       .readdirSync(cacheRoot)
       .filter((d) => d.startsWith("chromium-"))
       .sort()
       .reverse();
     for (const dir of dirs) {
-      const candidate = path.join(cacheRoot, dir, "chrome-linux64", "chrome");
-      if (fs.existsSync(candidate)) return candidate;
-      const alt = path.join(cacheRoot, dir, "chrome-linux", "chrome");
-      if (fs.existsSync(alt)) return alt;
+      const candidates = [
+        path.join(cacheRoot, dir, "chrome-linux64", "chrome"),
+        path.join(cacheRoot, dir, "chrome-linux", "chrome"),
+        path.join(cacheRoot, dir, "chrome-win", "chrome.exe"),
+        path.join(cacheRoot, dir, "chrome-win64", "chrome.exe"),
+        path.join(cacheRoot, dir, "chrome-mac-arm64", "Chromium.app", "Contents", "MacOS", "Chromium"),
+        path.join(cacheRoot, dir, "chrome-mac", "Chromium.app", "Contents", "MacOS", "Chromium"),
+      ];
+      for (const candidate of candidates) {
+        if (fs.existsSync(candidate)) return candidate;
+      }
     }
   }
-  throw new Error("Chromium executable not found in ~/.cache/ms-playwright or env");
+
+  if (process.platform === "win32") {
+    const winCandidates = [
+      path.join(process.env.PROGRAMFILES || "C:\\Program Files", "Google", "Chrome", "Application", "chrome.exe"),
+      path.join(process.env["PROGRAMFILES(X86)"] || "C:\\Program Files (x86)", "Google", "Chrome", "Application", "chrome.exe"),
+      process.env.LOCALAPPDATA ? path.join(process.env.LOCALAPPDATA, "Google", "Chrome", "Application", "chrome.exe") : "",
+      path.join(process.env["PROGRAMFILES(X86)"] || "C:\\Program Files (x86)", "Microsoft", "Edge", "Application", "msedge.exe"),
+      path.join(process.env.PROGRAMFILES || "C:\\Program Files", "Microsoft", "Edge", "Application", "msedge.exe"),
+    ].filter(Boolean);
+    for (const candidate of winCandidates) {
+      if (fs.existsSync(candidate)) return candidate;
+    }
+  }
+  throw new Error("Chromium executable not found in ms-playwright cache, system Chrome/Edge, or env");
 }
 
 function buildHostHarnessHtml(studioHtml) {
@@ -1006,8 +1032,8 @@ test("Google Flow Studio Workflow Canvas UI acceptance suite", async (t) => {
     await context.close();
   });
 
-  // 4. Interactive Flows: 5 Presets & Clone, Send to Canvas, Picker waiting_input Resume, Output Lightbox & Save-As, Export/Import JSON
-  await t.test("Interactive flows: 5 presets clone, Gallery Send to Canvas, picker waiting_input resume, output lightbox/save-as, export/import JSON", async () => {
+  // 4. Interactive Flows: 6 Presets & Clone, Send to Canvas, Picker waiting_input Resume, Output Lightbox & Save-As, Export/Import JSON
+  await t.test("Interactive flows: 6 presets clone, Gallery Send to Canvas, picker waiting_input resume, output lightbox/save-as, export/import JSON", async () => {
     const context = await browser.newContext({ viewport: { width: 1280, height: 800 }, acceptDownloads: true });
     const page = await context.newPage();
     const errors = await attachErrorListeners(page);
@@ -1214,10 +1240,10 @@ test("Google Flow Studio Workflow Canvas UI acceptance suite", async (t) => {
     assert.equal(await frame.locator("#composer-slot").count(), 0);
     await frame.locator('[data-wf-node-type="media"] img[alt="gal_1.png"]').waitFor({ state: "visible" });
 
-    // 4b. Built-in 5 presets modal -> preview -> clone preset to editable workflow
+    // 4b. Built-in 6 presets modal -> preview -> clone preset to editable workflow
     await frame.locator("#btn-wf-presets").click();
     await frame.locator("#wf-presets-modal").waitFor({ state: "visible" });
-    assert.equal(await frame.locator("#wf-presets-modal [data-preset-card]").count(), 5, "Must render all 5 built-in presets");
+    assert.equal(await frame.locator("#wf-presets-modal [data-preset-card]").count(), 6, "Must render all 6 built-in presets");
     for (const p of PRESETS) {
       assert.equal(await frame.locator(`[data-preset-card="${p.id}"]`).count(), 1);
     }
@@ -2281,5 +2307,175 @@ test("Google Flow Studio Workflow Canvas UI acceptance suite", async (t) => {
     assert.equal(await globalFrame.locator("#btn-wf-ask-ai").count(), 0);
     assert.deepEqual(globalErrors, []);
     await globalCtx.close();
+  });
+
+  // 10. v1.3.0 MiniMax-H3 UI: palette add minimax_h3_video, r2v/i2v/flf2v mode & port switching, MotionTransferNode minimax_h3 engine controls
+  await t.test("v1.3.0 MiniMax-H3 palette add, MiniMaxH3VideoNode r2v/i2v/flf2v modes & ports, and MotionTransferNode minimax_h3 engine controls", async () => {
+    const context = await browser.newContext({ viewport: { width: 1440, height: 960 } });
+    const page = await context.newPage();
+    const errors = await attachErrorListeners(page);
+
+    const editableWf = {
+      id: "wf_h3_ui_test",
+      name: "MiniMax-H3 UI Verification",
+      description: "Editable canvas for MiniMax-H3 UI controls",
+      isPreset: false,
+      nodes: [
+        {
+          id: "mt_h3_test",
+          type: "motion_transfer",
+          position: { x: 80, y: 60 },
+          data: {
+            label: "动作复刻",
+            config: {
+              engine: "wan22_animate",
+              mode: "move",
+              resolution: "480p",
+              steps: 6,
+              autoSplit: true,
+              maxSegmentSec: 12,
+              segmentOverlapSec: 0.5,
+              precompress: true,
+              seed: null,
+            },
+          },
+        },
+      ],
+      edges: [],
+      createdAt: "2026-12-27T00:00:00.000Z",
+      updatedAt: "2026-12-27T00:00:00.000Z",
+    };
+
+    await page.goto(server.url);
+    await page.exposeFunction("__handleToolCall", async (name) => {
+      if (name === "get_state") {
+        return { content: [{ type: "text", text: "ok" }], structuredContent: defaultStatePayload({ jobs: [] }) };
+      }
+      if (name === "flow_list_models") return defaultModelsResponse();
+      if (name === "flow_list_workflows") {
+        return {
+          content: [{ type: "text", text: "ok" }],
+          structuredContent: { ok: true, presets: PRESETS, workflows: [editableWf] },
+        };
+      }
+      if (name === "list_workflow_runs") {
+        return { content: [{ type: "text", text: "ok" }], structuredContent: { ok: true, runs: [] } };
+      }
+      return { content: [{ type: "text", text: "ok" }], structuredContent: { ok: true } };
+    });
+
+    await page.evaluate(() => window.__mountStudio());
+    const frame = page.frameLocator("#studio-frame");
+    const frameHandle = await page.$("#studio-frame");
+    const contentFrame = await frameHandle.contentFrame();
+
+    await frame.locator("#btn-view-workflow").click();
+    await frame.locator('[data-wf-node-id="mt_h3_test"]').waitFor({ state: "visible" });
+
+    // 1. Node palette includes [data-add-node="minimax_h3_video"] and clicking it adds a minimax_h3_video node
+    await frame.locator("#btn-wf-add-node").click();
+    await frame.locator("#wf-node-palette-menu").waitFor({ state: "visible" });
+    const h3PaletteItem = frame.locator('#wf-node-palette-menu [data-add-node="minimax_h3_video"]');
+    assert.equal(await h3PaletteItem.count(), 1, "Palette must include minimax_h3_video");
+    await h3PaletteItem.click();
+
+    const h3Node = frame.locator('.react-flow__node [data-wf-node-type="minimax_h3_video"]').first();
+    await h3Node.waitFor({ state: "visible" });
+
+    // Verify all 6 input ports + 2 output ports exist
+    for (const inPort of ["prompt", "startFrame", "endFrame", "refImages", "refVideo", "refAudio"]) {
+      assert.equal(
+        await h3Node.locator(`.react-flow__handle[data-handleid="${inPort}"]`).count(),
+        1,
+        `MiniMaxH3VideoNode missing input handle '${inPort}'`
+      );
+    }
+    for (const outPort of ["video", "audio"]) {
+      assert.equal(
+        await h3Node.locator(`.react-flow__handle[data-handleid="${outPort}"]`).count(),
+        1,
+        `MiniMaxH3VideoNode missing output handle '${outPort}'`
+      );
+    }
+
+    // Default mode is r2v: refImages/refVideo/refAudio active (not dimmed), startFrame/endFrame dimmed, Turbo 8步 disabled
+    const getPortDimState = async (handleId) =>
+      h3Node.locator(`.wf-port-row-in:has(.react-flow__handle[data-handleid="${handleId}"])`).evaluate((el) => ({
+        dimmed: el.classList.contains("is-dimmed"),
+        highlighted: el.classList.contains("is-highlighted"),
+      }));
+
+    assert.equal((await getPortDimState("refImages")).highlighted, true);
+    assert.equal((await getPortDimState("refImages")).dimmed, false);
+    assert.equal((await getPortDimState("startFrame")).dimmed, true);
+    assert.equal((await getPortDimState("endFrame")).dimmed, true);
+    assert.equal(await h3Node.getByRole("button", { name: "Turbo 8步" }).isDisabled(), true);
+
+    // Switch to i2v -> startFrame highlighted, endFrame & refImages dimmed, Turbo 8步 enabled
+    await h3Node.getByRole("tab", { name: "图生 I2V" }).click();
+    assert.equal((await getPortDimState("startFrame")).highlighted, true);
+    assert.equal((await getPortDimState("startFrame")).dimmed, false);
+    assert.equal((await getPortDimState("endFrame")).dimmed, true);
+    assert.equal((await getPortDimState("refImages")).dimmed, true);
+    assert.equal(await h3Node.getByRole("button", { name: "Turbo 8步" }).isDisabled(), false);
+
+    // Switch to flf2v -> startFrame & endFrame highlighted, refImages dimmed
+    await h3Node.getByRole("tab", { name: "首尾帧 FLF2V" }).click();
+    assert.equal((await getPortDimState("startFrame")).highlighted, true);
+    assert.equal((await getPortDimState("endFrame")).highlighted, true);
+    assert.equal((await getPortDimState("endFrame")).dimmed, false);
+    assert.equal((await getPortDimState("refImages")).dimmed, true);
+
+    // Clicking 10s duration reveals multi-window warning banner
+    await h3Node.getByRole("button", { name: "10s", exact: true }).click();
+    await h3Node.locator(".wf-node-warn-banner").waitFor({ state: "visible" });
+
+    // 2. MotionTransferNode: initially Wan 2.2 controls visible, MiniMax-H3 controls hidden
+    const mtNode = frame.locator('[data-wf-node-id="mt_h3_test"]');
+    assert.equal(await mtNode.getByText("复刻模式").count(), 1);
+    assert.equal(await mtNode.getByText("表情驱动强度").count(), 1);
+    assert.equal(await mtNode.getByText("骨骼/追踪框时序平滑防抖").count(), 1);
+    assert.equal(await mtNode.getByText("Turbo 4步").count(), 0);
+    assert.equal(await mtNode.getByText("姿态 ControlNet 硬对齐锁").count(), 0);
+
+    // Switch engine to MiniMax-H3 -> H3 controls appear & Wan-only controls disappear
+    await mtNode.getByRole("button", { name: "MiniMax-H3" }).click();
+    await mtNode.getByText("Turbo 4步").waitFor({ state: "visible" });
+    await mtNode.getByText("精修 20步").waitFor({ state: "visible" });
+    await mtNode.getByText("姿态 ControlNet 硬对齐锁").waitFor({ state: "visible" });
+    await mtNode.getByText("3D 潜空间 1.5× 重绘增强").waitFor({ state: "visible" });
+    await mtNode.getByText(/24fps · 5s 单窗/).waitFor({ state: "visible" });
+    assert.equal(await mtNode.getByRole("button", { name: "576p" }).count(), 1);
+    assert.equal(await mtNode.getByRole("button", { name: "768p" }).count(), 1);
+
+    // Wan-specific controls must be hidden in MiniMax-H3 mode
+    assert.equal(await mtNode.getByText("复刻模式").count(), 0);
+    assert.equal(await mtNode.getByText("推理步数").count(), 0);
+    assert.equal(await mtNode.getByText("表情驱动强度").count(), 0);
+    assert.equal(await mtNode.getByText("骨骼/追踪框时序平滑防抖").count(), 0);
+    assert.equal(await mtNode.getByText(/骨架重定向缩放/).count(), 0);
+
+    // Checking ControlNet reveals strength slider
+    assert.equal(await mtNode.getByText("ControlNet 姿态强度").count(), 0);
+    await mtNode.locator('label.wf-checkbox-row:has-text("姿态 ControlNet 硬对齐锁") input[type="checkbox"]').check();
+    await mtNode.getByText("ControlNet 姿态强度").waitFor({ state: "visible" });
+
+    // Default maxSegmentSec=5s & segmentOverlapSec=0.0s after switching to MiniMax-H3
+    const mtMaxSegVal = await mtNode.locator('input[aria-label="单段上限"]').inputValue();
+    const mtOverlapVal = await mtNode.locator('input[aria-label="连续段前重叠"]').inputValue();
+    assert.equal(mtMaxSegVal, "5");
+    assert.equal(mtOverlapVal, "0");
+
+    // 3. Load preset_minimax_h3_r2v from selector and verify invariants
+    await frame.locator("#wf-selector").click();
+    await frame.locator('#wf-selector-menu [data-select-option="preset_minimax_h3_r2v"]').click();
+    await frame.locator('[data-wf-node-id="h3vid_1"]').waitFor({ state: "visible" });
+    const inv = await inspectFrameInvariants(contentFrame);
+    assert.equal(inv.overflowX, false);
+    assert.deepEqual(inv.overlaps, []);
+    assert.deepEqual(inv.badStepMatches, []);
+
+    assert.deepEqual(errors, []);
+    await context.close();
   });
 });

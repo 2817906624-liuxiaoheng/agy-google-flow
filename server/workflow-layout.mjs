@@ -17,6 +17,7 @@ const ESTIMATED_NODE_HEIGHT = Object.freeze({
   video_gen: 350,
   video_concat: 340,
   motion_script: 350,
+  minimax_h3_video: 360,
   motion_transfer: 430,
 });
 

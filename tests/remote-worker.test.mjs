@@ -857,8 +857,9 @@ test("RemoteWorkerClient.downloadArtifact resumes via HTTP Range after mid-strea
         "Content-Length": String(payload.length),
         "X-Artifact-Sha256": expectedSha,
       });
-      res.write(payload.subarray(0, 32 * 1024));
-      setTimeout(() => req.socket.destroy(), 30);
+      res.write(payload.subarray(0, 32 * 1024), () => {
+        setTimeout(() => req.socket.destroy(), 80);
+      });
       return;
     }
 

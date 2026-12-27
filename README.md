@@ -2,13 +2,13 @@
   <img src="./assets/logo.svg" alt="Google Flow Studio" width="84" height="84" />
   <h1>Google Flow Studio for Antigravity</h1>
   <p>
-    Drive <a href="https://flow.google.com">Google Flow</a> and an on-demand <strong>Colab Remote GPU Worker</strong> directly inside Antigravity — featuring a 17-node creative Workflow Canvas with bidirectional AI sync, Nano Banana &amp; Omni/Veo generation, Wan 2.2 Animate / SteadyDancer motion transfer, Real-ESRGAN + GPU RIFE 4.9 upscaling, ACE-Step BGM, MMAudio SFX, TTS lip-sync, and SAM2 video matting.
+    Drive <a href="https://flow.google.com">Google Flow</a> and an on-demand <strong>Colab Remote GPU Worker</strong> directly inside Antigravity — featuring an 18-node creative Workflow Canvas with bidirectional AI sync, Nano Banana &amp; Omni/Veo generation, MiniMax-H3 (Ref2VA/FL2VA) audio-video synthesis &amp; motion transfer, Wan 2.2 Animate / SteadyDancer motion transfer, Real-ESRGAN + GPU RIFE 4.9 upscaling, ACE-Step BGM, MMAudio SFX, TTS lip-sync, and SAM2 video matting.
   </p>
   <p>
     <strong>English</strong> · <a href="./README.zh-CN.md">简体中文</a>
   </p>
   <p>
-    <img src="https://img.shields.io/badge/version-1.2.0-18181b?style=flat-square" alt="Version 1.2.0" />
+    <img src="https://img.shields.io/badge/version-1.3.0-18181b?style=flat-square" alt="Version 1.3.0" />
     <img src="https://img.shields.io/badge/node-%3E%3D18-3b82f6?style=flat-square" alt="Node.js >= 18" />
     <img src="https://img.shields.io/badge/Antigravity-MCP%20App%20Plugin-10b981?style=flat-square" alt="Antigravity Plugin" />
     <img src="https://img.shields.io/badge/Colab%20GPU-G4%20%7C%20A100%20%7C%20L4%20%7C%20T4-f59e0b?style=flat-square" alt="Colab GPU Worker" />
@@ -24,7 +24,7 @@
   <tr>
     <td width="50%">
       <img src="./assets/screenshots/studio-workflow-dark.png" alt="Node-Based Workflow Canvas (Dark Theme)" />
-      <p align="center"><sub><strong>Node-Based Workflow Canvas (Dark)</strong> — 17 typed nodes, 5 color-coded ports, Remote GPU modules &amp; auto-layout</sub></p>
+      <p align="center"><sub><strong>Node-Based Workflow Canvas (Dark)</strong> — 18 typed nodes, 5 color-coded ports, Remote GPU modules &amp; auto-layout</sub></p>
     </td>
     <td width="50%">
       <img src="./assets/screenshots/studio-workflow-light.png" alt="Workflow Canvas Run Progress & Light Theme" />
@@ -55,7 +55,19 @@
 
 ---
 
-## What's New in v1.2.0
+## What's New in v1.3.0
+
+### MiniMax-H3 (Ref2VA / FL2VA) Full-Modality Video & Motion Transfer
+- **18 Typed Nodes · 5 Color-Coded Ports · 6 Built-In Presets** — Added the standalone **`MiniMax-H3 Video` (`minimax_h3_video`)** node, a 3rd **`MiniMax-H3`** engine in `motion_transfer`, and the **`preset_minimax_h3_r2v`** built-in preset:
+  - **`MiniMax-H3 Video` (`minimax_h3_video`)** — Full-modality 24fps audio-video synthesis supporting 3 modes: **`Ref2VA` (`r2v`)** (multi-view `refImages` + `refVideo` + `refAudio`), **`I2V` (`i2v`)** (`startFrame`), and **`FLF2V` (`flf2v`)** (`startFrame` + `endFrame`). Outputs synchronized `video` plus a separate `audio` track; supports `480p (864×480)` / `576p (1024×576)` / `768p (1344×768)`, `5s (124f)` / `8s (192f)` / `10s (243f)` / `15s (362f)` durations, `Turbo 4` / `Turbo 8` (I2V/FLF2V) / `Native 20` step modes, and optional **3D Latent 1.5× Upscale**.
+  - **`Motion Transfer` (`motion_transfer`) MiniMax-H3 Engine** — Adds `minimax_h3` alongside `wan22_animate` and `steadydancer`, enabling 24fps Ref2VA motion transfer with multi-view `auxCharacter` references (`multiple: true`), `Turbo 4-step` / `Refine 20-step` modes, optional **Pose ControlNet hard alignment lock** (`useControlNet` + `controlNetStrength`), **3D Latent 1.5× Upscale**, and 5s (124f) single-window auto-splitting.
+  - **`ComfyUI_H3` Dual-Directory Isolation** — Installs and runs MiniMax-H3 in a dedicated `ComfyUI_H3` directory isolated from the Wan 2.2 / SteadyDancer `ComfyUI` runtime, avoiding PyTorch/custom-node dependency conflicts while sharing Drive `EnvCache`.
+  - **L4 (24GB) Verified Benchmark** — Validated end-to-end on Colab **L4 (24GB)** at `480p (864×480)` 24fps 5s (124f) single-window Turbo 4-step with FP8 offload (and supports `576p` / `768p` + 3D Latent 1.5× Upscale; A100 40GB / G4 96GB recommended for faster 768p & 20-step Refine runs).
+  - **T4 Hardware Fail-Fast (`GPU_VRAM_OR_RAM_INSUFFICIENT`)** — Automatically detects `< 20 GB` VRAM workers (such as T4 16GB) in both the Studio UI and backend preflight, blocking MiniMax-H3 jobs immediately before consuming Colab Compute Units.
+
+---
+
+## Highlights from v1.2.0
 
 ### Remote GPU Worker & 6 Open-Source GPU Workflow Nodes
 - **17 Typed Nodes · 5 Color-Coded Ports · 5 Built-In Presets** — Added pink `audio` (`#ec4899`) port, local `Video Input` node (with FFmpeg precompression), `Video Concat` single-video + BGM mixing, `preset_mmd_motion_bgm` preset, and 6 Colab-powered GPU nodes:
@@ -102,7 +114,8 @@
 ### Colab Remote GPU Worker Engines
 | Node | Engine / Model | Recommended GPU | T4 (16GB) Support |
 | :--- | :--- | :--- | :--- |
-| `motion_transfer` | Wan 2.2 Animate-14B (FP8 Scaled / LightX2V) · SteadyDancer-14B | G4 / A100 / L4 (`>= 24GB`) | Auto ONNX OpenPose + AnimateDiff + IP-Adapter fallback |
+| `minimax_h3_video` | MiniMax-H3 (Ref2VA / FL2VA, 24fps Audio-Video + 3D Latent 1.5×) | G4 / A100 / L4 (`>= 24GB`) | Unsupported — Fail-Fast (`GPU_VRAM_OR_RAM_INSUFFICIENT`) |
+| `motion_transfer` | Wan 2.2 Animate-14B (FP8 Scaled / LightX2V) · SteadyDancer-14B · MiniMax-H3 (Ref2VA) | G4 / A100 / L4 (`>= 24GB`) | Wan 2.2 auto ONNX OpenPose fallback; MiniMax-H3 Fail-Fast |
 | `video_upscale` | Real-ESRGAN (General / Anime v3 / Anime 6B) + GPU RIFE 4.9 | T4 / L4 / A100 / G4 | Smooth |
 | `bgm_gen` | ACE-Step 1.5 | T4 / L4 / A100 / G4 | Smooth |
 | `sfx_gen` | MMAudio | T4 / L4 / A100 / G4 | Smooth |
@@ -176,7 +189,7 @@ Google Flow loads `www.google.com/recaptcha/enterprise.js` on project pages. Pro
 - **Strict Anti-Bypass Policy (`AUTH_REQUIRED` / `CAPTCHA_OR_CHALLENGE`)**: Never bypasses login walls, 2FA, interactive CAPTCHAs, or `PUBLIC_ERROR_UNUSUAL_ACTIVITY`. Execution pauses immediately while preserving upstream caches.
 - **Credit & Compute Unit (CU) Circuit Breakers**:
   - **Flow Credits**: Enforces `maxCreditsPerRun` (`CREDIT_CAP_EXCEEDED`) and `minCreditsReserve` (`CREDIT_RESERVE_REACHED`), and never clicks billing/upgrade buttons (`INSUFFICIENT_CREDITS`).
-  - **Colab CU & GPU Allowlist**: Enforces your ordered `allowedGpus` whitelist (`GPU_MODEL_BLOCKED`) and monthly CU ledger cap (`CU_CAP_EXCEEDED`), dual watchdog timers (`IDLE_TIMEOUT_MINUTES=15`, `MAX_SESSION_MINUTES=180` with active-job grace), automatic post-run `unassign()` (`releaseAfterRun`), 95 MiB non-loopback payload preflight, and **zero automatic retries** on remote GPU OOM/failures.
+  - **Colab CU, Hardware & GPU Allowlist**: Enforces your ordered `allowedGpus` whitelist (`GPU_MODEL_BLOCKED`), monthly CU ledger cap (`CU_CAP_EXCEEDED`), and T4/<20GB VRAM Fail-Fast for MiniMax-H3 (`GPU_VRAM_OR_RAM_INSUFFICIENT`), dual watchdog timers (`IDLE_TIMEOUT_MINUTES=15`, `MAX_SESSION_MINUTES=180` with active-job grace), automatic post-run `unassign()` (`releaseAfterRun`), 95 MiB non-loopback payload preflight, and **zero automatic retries** on remote GPU OOM/failures.
 - **Secret Hygiene**: Bearer tokens and cookies are never echoed in UI state, exported workflows, or logs. No telemetry or hidden uploads exist.
 - **Disclaimer**: Unofficial community plugin for Antigravity; not affiliated with or endorsed by Google.
 
@@ -186,7 +199,7 @@ Google Flow loads `www.google.com/recaptcha/enterprise.js` on project pages. Pro
 
 ```text
 agy-google-flow/
-├── plugin.json                     # Antigravity plugin manifest (v1.2.0)
+├── plugin.json                     # Antigravity plugin manifest (v1.3.0)
 ├── mcp_config.json                 # Dual stdio MCP servers (studio + pure-Node colab)
 ├── assets/                         # Icon & Studio showcase screenshots
 ├── colab/
@@ -208,8 +221,8 @@ agy-google-flow/
 │   ├── browser.mjs                 # Playwright Chromium manager, auth, sync & remote delete
 │   ├── flow-driver.mjs             # Composer automation (image/video/frames/ingredients/music)
 │   ├── job-runner.mjs              # Serial FIFO job runner with configurable cooldown
-│   ├── workflow-schemas.mjs        # Zod schemas for 17 nodes, 5 port types & DAG validation
-│   ├── workflow-presets.mjs        # 5 built-in creative workflow presets
+│   ├── workflow-schemas.mjs        # Zod schemas for 18 nodes, 5 port types & DAG validation
+│   ├── workflow-presets.mjs        # 6 built-in creative workflow presets
 │   ├── workflow-layout.mjs         # Collision-free layered DAG auto-layout engine
 │   ├── workflow-store.mjs          # Workflow & run persistence, atomic patching & export/import
 │   ├── workflow-runner.mjs         # DAG engine, cross-run cache, segmented MT & waiting_worker

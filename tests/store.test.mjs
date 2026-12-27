@@ -349,8 +349,12 @@ test("saveMediaCopy validates recorded outputs, handles collisions, and supports
   const dir = makeTempDir();
   const fakeHome = makeTempDir("flow-home-");
   const origHome = process.env.HOME;
+  const origUserProfile = process.env.USERPROFILE;
   t.after(() => {
-    process.env.HOME = origHome;
+    if (origHome === undefined) delete process.env.HOME;
+    else process.env.HOME = origHome;
+    if (origUserProfile === undefined) delete process.env.USERPROFILE;
+    else process.env.USERPROFILE = origUserProfile;
     fs.rmSync(dir, { recursive: true, force: true });
     fs.rmSync(fakeHome, { recursive: true, force: true });
   });
@@ -376,6 +380,7 @@ test("saveMediaCopy validates recorded outputs, handles collisions, and supports
 
   // Default target -> ~/Downloads with collision suffix
   process.env.HOME = fakeHome;
+  process.env.USERPROFILE = fakeHome;
   const firstCopy = store.saveMediaCopy({ sourcePath: src });
   assert.equal(firstCopy.ok, true);
   assert.equal(firstCopy.savedPath, path.join(fakeHome, "Downloads", "render.png"));
@@ -397,6 +402,7 @@ test("saveMediaCopy validates recorded outputs, handles collisions, and supports
   const fileAsHome = path.join(dir, "not-a-dir-home");
   fs.writeFileSync(fileAsHome, "block");
   process.env.HOME = fileAsHome;
+  process.env.USERPROFILE = fileAsHome;
   const fallbackCopy = store.saveMediaCopy({ sourcePath: src });
   assert.equal(fallbackCopy.ok, true);
   assert.equal(fallbackCopy.savedPath, path.join(dir, "exports", "render.png"));

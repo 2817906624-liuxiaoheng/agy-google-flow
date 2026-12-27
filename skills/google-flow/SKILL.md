@@ -39,7 +39,7 @@ description: >-
 - `create_job` / `update_job` / `set_auth_status`：保留用于兼容手动或外部任务记录同步。
 
 ### 创意节点画布工作流工具
-- `flow_list_workflows({})`：列出 5 个内置只读预设与全部用户保存的工作流定义。
+- `flow_list_workflows({})`：列出 6 个内置只读预设与全部用户保存的工作流定义。
 - `flow_get_workflow({ id })`：获取指定预设或用户工作流的完整节点、连线与配置。
 - `flow_save_workflow({ id?, name?, description?, nodes?, edges?, duplicateFromId?, autoLayout? })`：保存、更新或基于 `duplicateFromId` 复制工作流（自动执行 Zod Schema、端口兼容性与 DAG 无环校验；内置预设只读不可覆盖；省略节点 `position` 或传 `autoLayout: true` 时自动执行分层 DAG 排版防重叠）。
 - `flow_patch_workflow({ id, autoDuplicate?, name?, description?, updateNodes?, addNodes?, removeNodeIds?, addEdges?, removeEdgeIds?, autoLayout? })`：原子增量修改工作流节点配置（`configPatch` 浅合并 / `configReplace` 替换）、增删节点与连线（`replaceExisting: true` 可原地改连），新增节点省略 `position` 时自动就近无碰撞排布，传 `autoLayout: true` 全图重排；修改内置预设时可传 `autoDuplicate: true` 自动复制为新工作流并应用补丁；校验失败自动原子回滚。
@@ -51,7 +51,7 @@ description: >-
 - `flow_get_workflow_run({ runId })`：查询工作流运行状态、各节点 `nodeStates`（含远程 GPU 节点 `progress` / `progressMessage`）、缓存命中与输出文件路径。
 - `flow_cancel_workflow_run({ runId })`：取消运行中或等待中的工作流及其关联的底层 Flow 生成任务与 Remote GPU 推理任务（触发 `/v1/jobs/{jobId}/cancel`）。
 
-### Remote GPU Worker 与 Colab MCP 工具（v1.2.0）
+### Remote GPU Worker 与 Colab MCP 工具（v1.3.0）
 - `flow_check_remote_worker({ url?, token? })`：探测 Remote GPU Worker（`GET /v1/health`），返回 GPU 型号、显存、已启用 `capabilities`、看门狗剩余倒计时、`gpuAllowed` 与月度 CU 预算状态（`remoteLedger`）；支持对未保存草稿 URL/Token 做预检，且绝不在返回值中回传明文 Bearer Token。
 - `flow_configure_remote_worker({ url, token, releaseAfterRun?, verify? })`：将 Remote GPU Worker URL 与 Bearer Token 写入本地配置并默认立即做 `/v1/health` 与机型锁/CU 校验（返回值绝不回传明文 Token），配合 `colab-mcp` 按需拉起 Colab 后无缝注入配置。
 - `flow_shutdown_remote_worker({})`：主动调用 `POST /v1/shutdown` 取消排队/运行中的远程任务并触发 Colab `google.colab.runtime.unassign()` 释放运行时，避免 Compute Units 空转。
@@ -97,17 +97,18 @@ description: >-
 
 ### 3. 节点画布工作流编排与执行
 1. **查看与切换画布**：
-   - 调用 `flow_list_workflows({})` 查看 5 个内置只读预设与已有自定义工作流：
+   - 调用 `flow_list_workflows({})` 查看 6 个内置只读预设与已有自定义工作流：
      - `preset_t2i_pick_i2v`：文生图 → 选图 → 图生视频
      - `preset_first_last_frames`：首尾帧转场视频
      - `preset_character_multiscene`：角色一致多场景套图（含 `media` + `template` 变量拼接）
      - `preset_continuous_shot`：连续镜头续拍与拼接（`video_gen` → `frame_extract(末帧)` → `video_gen` → `video_concat`）
      - `preset_mmd_motion_bgm`：**MMD / 参考视频动作复刻 + AI 配乐**（`media` + `video_input` → `motion_transfer` + `prompt` → `bgm_gen` → `video_concat` 混音 → `output`）
+     - `preset_minimax_h3_r2v`：**MiniMax-H3 多视图全模态视频生成**（`prompt` + `media` 多视图参考 + 可选参考视频/音色 → `minimax_h3_video` (`r2v`) → `output`）
    - 需要修改预设时，调用 `flow_save_workflow({ duplicateFromId: "preset_...", name: ... })` 复制为可编辑的自定义工作流。
    - **端口体系（5 种强类型端口）**：`text`、`image`、`images`、`video`、`audio`（`#ec4899` 玫红色；其中 `images` 连入 `image` 口会自动取第 1 张降级）。
-   - **全部支持节点**：
+   - **全部支持节点（18 节点）**：
      - 本地 / Flow 节点：`prompt`、`template`、`media`、`video_input`（本地视频路径选择 + 本机 `ffmpeg` 预压缩至 `480p`/`720p`/`original`）、`motion_script`、`image_gen`、`video_gen`、`picker`、`frame_extract`、`video_concat`（新增可选 `bgm` (`audio`) 输入端口，支持**单视频 + BGM/音效混音**）、`output`（支持图片/视频/音频 `<audio controls>` 试听与另存）。
-     - Remote GPU 节点：`bgm_gen`（ACE-Step 1.5）、`video_upscale`（Real-ESRGAN 通用/动漫超分 + GPU RIFE 4.9 流式切镜防重影补帧）、`motion_transfer`（Wan 2.2 Animate-14B / SteadyDancer-14B 双引擎，支持自动切镜 + 低运动谷点避转身智能分段、跨段 `start_ref_image` 像素级锁帧续拍、16fps 无损拼接 + 无损原声回贴、动漫手部动态阈值补丁、T4 ONNX OpenPose + AnimateDiff + IP-Adapter 轻量回退）、`sfx_gen`（MMAudio 纯音轨输出）、`tts_lipsync`（CosyVoice/Kokoro + LatentSync）、`video_matting`（YOLOv10m + SAM2 + MatAnyone，输出主视频 + 可选 `mask` 端口）。
+     - Remote GPU 节点：`bgm_gen`（ACE-Step 1.5）、`video_upscale`（Real-ESRGAN 通用/动漫超分 + GPU RIFE 4.9 流式切镜防重影补帧）、`motion_transfer`（Wan 2.2 Animate-14B / SteadyDancer-14B / **MiniMax-H3** 三引擎，支持多视角 `auxCharacter`、自动切镜 + 低运动谷点避转身智能分段、跨段 `start_ref_image` 像素级锁帧续拍、MiniMax-H3 姿态 ControlNet 锁与 3D 潜空间 1.5× 重绘、16fps/24fps 拼接 + 无损原声回贴、T4 仅支持 Wan 2.2 轻量回退）、`minimax_h3_video`（**MiniMax-H3 Ref2VA / FL2VA 24fps 音画视频生成**，支持 `r2v`/`i2v`/`flf2v`、`480p`/`576p`/`768p`、`5/8/10/15s`、`turbo_4`/`turbo_8`/`native_20`、3D 潜空间 1.5× 重绘，输出主 `video` + 独立 `audio`，能力标识 `minimax_h3`）、`sfx_gen`（MMAudio 纯音轨输出）、`tts_lipsync`（CosyVoice/Kokoro + LatentSync）、`video_matting`（YOLOv10m + SAM2 + MatAnyone，输出主视频 + 可选 `mask` 端口）。
    - 调用 `open_studio({ view: "workflow", workflowId })` 可在侧边栏工作台直接打开并聚焦对应画布。
 2. **执行、选图卡点（`picker`）与跨运行断点续跑**：
    - 调用 `flow_run_workflow({ workflowId, granularity?, startNodeId?, wait: true })` 启动执行。
@@ -121,10 +122,10 @@ description: >-
 ### 4. Remote GPU Worker（Colab G4 / A100 / L4 / T4）部署与算力/积分熔断
 1. **Colab Notebook 启动流程（`colab/google_flow_worker*.ipynb`）**：
    - 仓库提供 4 档 GPU 元数据预设笔记本（`google_flow_worker_g4.ipynb`、`google_flow_worker_a100.ipynb`、`google_flow_worker.ipynb` [L4]、`google_flow_worker_t4.ipynb`）。在 **Cell 1** 选择 Profile（`Phase1_BGM_Upscale`、`Phase2_MotionTransfer`、`Phase3_Audio_Matting` 或 `Custom`），保持 `USE_GOOGLE_DRIVE_CACHE = True` 与双定时器参数（默认 `IDLE_TIMEOUT_MINUTES = 15`、`MAX_SESSION_MINUTES = 180`），并按需选择 `TUNNEL_PROVIDER`（`cloudflared` 零配置快启或 `ngrok` v3）。
-   - **Cell 2** 自动挂载 Google Drive 缓存增量 Python 环境（`EnvCache`，同构 GPU 约 45 秒恢复跳过重装）与轻量权重、将重型 HuggingFace 模型锁定在本地 NVMe 避免 FUSE mmap 损坏、自动探测 GPU 算力（G4 `sm_120` 跳过 Triton SageAttention 走原生 CUDA SDPA；A100 `sm_80` / L4 `sm_89` 启用无头 ComfyUI + Kijai WanVideoWrapper；T4 `sm_75` / `< 20 GB` 自动切换 ONNX OpenPose + AnimateDiff + IP-Adapter 轻量回退）、并注入动漫手部阈值动态补丁。
+   - **Cell 2** 自动挂载 Google Drive 缓存增量 Python 环境（`EnvCache`，同构 GPU 约 45 秒恢复跳过重装）与轻量权重、将重型 HuggingFace 模型锁定在本地 NVMe 避免 FUSE mmap 损坏、启用 `minimax_h3` 能力时自动隔离部署在独立 `ComfyUI_H3` 目录避免与 Wan 2.2 `ComfyUI` 依赖冲突、自动探测 GPU 算力（G4 `sm_120` 跳过 Triton SageAttention 走原生 CUDA SDPA；A100 `sm_80` / L4 `sm_89` 启用无头 ComfyUI + Kijai WanVideoWrapper / MiniMax-H3；T4 `sm_75` / `< 20 GB` 对 Wan 2.2 切换轻量回退、对 `minimax_h3` 严格 Fail-Fast 拒绝）、并注入动漫手部阈值动态补丁。
    - **Cell 3–4** 启动 FastAPI 服务（256-bit 随机 Bearer Token + 常量时间比对 + 1 MiB 流式上传 + HTTP Range 下载 + `workerFeatures` 能力上报 + 双定时器 `unassign()` 看门狗）并输出临时 Worker URL 与 Bearer Token。
    - 将 URL 与 Token 填入侧边栏「设置 → 远程 GPU Worker」，调用 `flow_check_remote_worker` 核验连通性、GPU 型号与 `capabilities`。任务结束后如不再继续使用，可调用 `flow_shutdown_remote_worker`（或开启「运行后自动释放 GPU」）主动释放 Colab 运行时。
 2. **零额外付费与防算力浪费熔断边界**：
    - **Google Flow 积分保护**：工作流执行前自动预检 `maxCreditsPerRun`（超限返回 `CREDIT_CAP_EXCEEDED`）与 `minCreditsReserve`（默认 `50`，低于水位线返回 `CREDIT_RESERVE_REACHED`）；严禁点击任何付费/升级弹窗（`INSUFFICIENT_CREDITS`）。
    - **Colab CU 与机型锁**：默认 `allowedGpus = ["L4", "T4"]`，**列表顺序即 GPU 启动优先级**（可在「设置 → 远程 GPU」中增删与上下排序，拦截未放行的高耗卡返回 `GPU_MODEL_BLOCKED`；留空不限制时默认按 `G4 (~10 CU/h) → A100 (~12 CU/h) → L4 (~5 CU/h) → T4 (~2 CU/h)` 尝试），本地月度 CU 估算账本默认安全上限 `160 / 200 CU`（超限返回 `CU_CAP_EXCEEDED`）。
-   - **Fail-Fast 与零重试**：远程任务提交前先本机预压缩、校验 Cloudflare ~95 MB 单次载荷上限与 Worker `capabilities`；远端失败或 OOM 时**绝不自动重试**；所有下载产物严格落盘在 `<dataDir>/workflow-remote/`；`get_state` / 日志 / 工作流导出中**绝不暴露明文 Token**。
+   - **Fail-Fast 与零重试**：远程任务提交前先本机预压缩、校验 Cloudflare ~95 MB 单次载荷上限、Worker `capabilities`（如 `minimax_h3`、`motion_transfer`）与硬件显存/内存门槛（MiniMax-H3 在 T4 / `< 20 GB` 显存环境直接 Fail-Fast 返回 `GPU_VRAM_OR_RAM_INSUFFICIENT`）；远端失败或 OOM 时**绝不自动重试**；所有下载产物严格落盘在 `<dataDir>/workflow-remote/`；`get_state` / 日志 / 工作流导出中**绝不暴露明文 Token**。

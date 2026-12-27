@@ -148,7 +148,7 @@ const STATIC_PORT_SPECS: Record<Exclude<WorkflowNodeType, "template" | "video_co
   motion_transfer: {
     inputs: [
       { id: "character", type: "image", accepts: ["image", "images"], multiple: false },
-      { id: "auxCharacter", type: "image", accepts: ["image", "images"], multiple: false },
+      { id: "auxCharacter", type: "image", accepts: ["image", "images"], multiple: true },
       { id: "drivingVideo", type: "video", accepts: ["video"], multiple: false },
       { id: "mask", type: "video", accepts: ["video"], multiple: false },
     ],
@@ -174,6 +174,20 @@ const STATIC_PORT_SPECS: Record<Exclude<WorkflowNodeType, "template" | "video_co
     outputs: [
       { id: "video", type: "video" },
       { id: "mask", type: "video" },
+    ],
+  },
+  minimax_h3_video: {
+    inputs: [
+      { id: "prompt", type: "text", accepts: ["text"], multiple: false },
+      { id: "startFrame", type: "image", accepts: ["image", "images"], multiple: false },
+      { id: "endFrame", type: "image", accepts: ["image", "images"], multiple: false },
+      { id: "refImages", type: "images", accepts: ["image", "images"], multiple: true },
+      { id: "refVideo", type: "video", accepts: ["video"], multiple: false },
+      { id: "refAudio", type: "audio", accepts: ["audio"], multiple: false },
+    ],
+    outputs: [
+      { id: "video", type: "video" },
+      { id: "audio", type: "audio" },
     ],
   },
 };
@@ -458,6 +472,17 @@ export function getDefaultNodeConfig(type: WorkflowNodeType): WorkflowNodeConfig
         backgroundColor: "green",
         refineEdges: true,
       };
+    case "minimax_h3_video":
+      return {
+        mode: "r2v",
+        prompt: "",
+        resolution: "480p",
+        durationSec: 5,
+        stepsMode: "turbo_4",
+        latentUpscale: false,
+        precompress: true,
+        seed: null,
+      };
   }
 }
 
@@ -480,6 +505,7 @@ export function getDefaultNodeLabel(type: WorkflowNodeType, lang: "zh-CN" | "en"
     sfx_gen: "视频配音/音效 (Remote)",
     tts_lipsync: "配音口型同步 (Remote)",
     video_matting: "视频抠像 (Remote)",
+    minimax_h3_video: "MiniMax-H3 视频 (Remote)",
   };
   const en: Record<WorkflowNodeType, string> = {
     prompt: "Prompt",
@@ -499,6 +525,7 @@ export function getDefaultNodeLabel(type: WorkflowNodeType, lang: "zh-CN" | "en"
     sfx_gen: "Video SFX (Remote)",
     tts_lipsync: "TTS Lip-Sync (Remote)",
     video_matting: "Video Matting (Remote)",
+    minimax_h3_video: "MiniMax-H3 Video (Remote)",
   };
   return lang === "en" ? en[type] : zh[type];
 }
@@ -525,6 +552,7 @@ export function generateUniqueNodeId(
     sfx_gen: "sfx",
     tts_lipsync: "lip",
     video_matting: "matte",
+    minimax_h3_video: "h3vid",
   };
   const prefix = prefixMap[type] || "node";
   const used = new Set(existingNodes.map((n) => n.id));
@@ -685,6 +713,7 @@ const LAYOUT_ESTIMATED_HEIGHT: Record<WorkflowNodeType, number> = {
   video_gen: 350,
   video_concat: 340,
   motion_script: 350,
+  minimax_h3_video: 360,
   motion_transfer: 430,
 };
 

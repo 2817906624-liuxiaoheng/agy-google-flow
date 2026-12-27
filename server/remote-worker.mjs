@@ -811,17 +811,31 @@ export class RemoteWorkerClient {
     }
 
     let detail = "";
+    let remoteErrorCode = "";
     if (rawBodyText) {
       try {
         const parsed = JSON.parse(rawBodyText);
         if (parsed && typeof parsed === "object") {
           detail = String(parsed.error || parsed.detail || parsed.message || "");
+          const rawCode = String(parsed.errorCode || parsed.code || "").trim();
+          if (/^[A-Z][A-Z0-9_]{2,63}$/.test(rawCode)) {
+            remoteErrorCode = rawCode;
+          }
         }
       } catch {
         detail = rawBodyText;
       }
     }
+    if (!remoteErrorCode) {
+      const bracketMatch = /^\[([A-Z][A-Z0-9_]{2,63})\]\s*/.exec(detail.trim());
+      if (bracketMatch) {
+        remoteErrorCode = bracketMatch[1];
+      }
+    }
     const safeDetail = redactWorkerSecrets(detail || `HTTP ${status}`, this.token);
+    if (remoteErrorCode === "GPU_VRAM_OR_RAM_INSUFFICIENT") {
+      return new FlowStoreError("GPU_VRAM_OR_RAM_INSUFFICIENT", safeDetail);
+    }
     return new FlowStoreError(
       "REMOTE_WORKER_ERROR",
       `Remote GPU Worker 请求失败（HTTP ${status}）：${safeDetail}`
@@ -983,10 +997,17 @@ export class RemoteWorkerClient {
       signal,
     });
     if (!data || data.ok !== true) {
-      throw new FlowStoreError(
-        "REMOTE_WORKER_ERROR",
-        redactWorkerSecrets(data?.error || data?.message || "Remote GPU Worker 健康检查返回异常状态", this.token)
+      const rawCode = String(data?.errorCode || data?.code || "").trim();
+      const safeErrMsg = redactWorkerSecrets(
+        data?.error || data?.message || "Remote GPU Worker 健康检查返回异常状态",
+        this.token
       );
+      const errCode =
+        rawCode === "GPU_VRAM_OR_RAM_INSUFFICIENT" ||
+        /^\[GPU_VRAM_OR_RAM_INSUFFICIENT\]/.test(safeErrMsg.trim())
+          ? "GPU_VRAM_OR_RAM_INSUFFICIENT"
+          : "REMOTE_WORKER_ERROR";
+      throw new FlowStoreError(errCode, safeErrMsg);
     }
     return {
       ok: true,
@@ -1005,6 +1026,15 @@ export class RemoteWorkerClient {
       workerFeatures: Array.isArray(data.workerFeatures)
         ? data.workerFeatures.map((f) => String(f || "").trim()).filter(Boolean)
         : [],
+      ...(typeof data.minimaxH3HardwareOk === "boolean"
+        ? { minimaxH3HardwareOk: data.minimaxH3HardwareOk }
+        : {}),
+      ...(data.systemRamGb !== undefined &&
+      data.systemRamGb !== null &&
+      data.systemRamGb !== "" &&
+      Number.isFinite(Number(data.systemRamGb))
+        ? { systemRamGb: Number(data.systemRamGb) }
+        : {}),
       activeJobId: data.activeJobId ? String(data.activeJobId) : null,
     };
   }
@@ -1315,15 +1345,47 @@ export class RemoteWorkerClient {
           if (settled) return;
           settled = true;
           cleanup();
+          if (err && typeof err === "object") {
+            err._resumable = Boolean(resumable);
+          }
           if (writeStream) {
+            if (resumable && !writeStream.destroyed && !writeStream.writableEnded) {
+              let done = false;
+              const finalize = () => {
+                if (done) return;
+                done = true;
+                reject(err);
+              };
+              const flushGuard = setTimeout(() => {
+                try {
+                  writeStream.destroy();
+                } catch {
+                  // ignore
+                }
+                finalize();
+              }, 1000);
+              if (typeof flushGuard.unref === "function") flushGuard.unref();
+              writeStream.once("close", () => {
+                clearTimeout(flushGuard);
+                finalize();
+              });
+              writeStream.once("error", () => {
+                clearTimeout(flushGuard);
+                finalize();
+              });
+              try {
+                writeStream.end();
+              } catch {
+                clearTimeout(flushGuard);
+                finalize();
+              }
+              return;
+            }
             try {
               writeStream.destroy();
             } catch {
               // ignore
             }
-          }
-          if (err && typeof err === "object") {
-            err._resumable = Boolean(resumable);
           }
           reject(err);
         };
@@ -1590,10 +1652,17 @@ export class RemoteWorkerClient {
       }
 
       if (status === "failed") {
-        throw new FlowStoreError(
-          "REMOTE_WORKER_JOB_FAILED",
-          redactWorkerSecrets(data?.error || data?.message || "远程 GPU 任务失败", this.token)
-        );
+        const rawCode = String(data?.errorCode || data?.code || "").trim();
+        const rawErrText = String(data?.error || data?.message || "远程 GPU 任务失败");
+        const safeErrMsg = redactWorkerSecrets(rawErrText, this.token);
+        const errCode =
+          rawCode === "GPU_VRAM_OR_RAM_INSUFFICIENT" ||
+          /^\[GPU_VRAM_OR_RAM_INSUFFICIENT\]/.test(rawErrText.trim())
+            ? "GPU_VRAM_OR_RAM_INSUFFICIENT"
+            : "REMOTE_WORKER_JOB_FAILED";
+        const err = new FlowStoreError(errCode, safeErrMsg);
+        if (runtimeSec > 0) err.runtimeSec = runtimeSec;
+        throw err;
       }
 
       if (status === "cancelled") {
@@ -1607,6 +1676,7 @@ export class RemoteWorkerClient {
           progress,
           message,
           runtimeSec,
+          ...(data?.hasAudio !== undefined ? { hasAudio: Boolean(data.hasAudio) } : {}),
           outputMeta: data?.outputMeta && typeof data.outputMeta === "object" ? data.outputMeta : null,
         };
       }

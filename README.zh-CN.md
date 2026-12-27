@@ -2,13 +2,13 @@
   <img src="./assets/logo.svg" alt="Google Flow Studio" width="84" height="84" />
   <h1>Google Flow Studio（Antigravity 插件）</h1>
   <p>
-    在 Antigravity 侧边栏与对话中直接驱动 <a href="https://flow.google.com">Google Flow</a> 与按需拉起的 <strong>Colab 远程 GPU Worker</strong> — 提供 17 种节点的创意工作流画布与 AI 双向同步、Nano Banana / Omni / Veo 生成，以及 Wan 2.2 Animate / SteadyDancer 动作复刻、Real-ESRGAN + GPU RIFE 4.9 超分补帧、ACE-Step 配乐、MMAudio 音效、TTS 口型同步与 SAM2 人像抠像。
+    在 Antigravity 侧边栏与对话中直接驱动 <a href="https://flow.google.com">Google Flow</a> 与按需拉起的 <strong>Colab 远程 GPU Worker</strong> — 提供 18 种节点的创意工作流画布与 AI 双向同步、Nano Banana / Omni / Veo 生成，以及 MiniMax-H3 全模态音画视频/动作复刻、Wan 2.2 Animate / SteadyDancer 动作复刻、Real-ESRGAN + GPU RIFE 4.9 超分补帧、ACE-Step 配乐、MMAudio 音效、TTS 口型同步与 SAM2 人像抠像。
   </p>
   <p>
     <a href="./README.md">English</a> · <strong>简体中文</strong>
   </p>
   <p>
-    <img src="https://img.shields.io/badge/version-1.2.0-18181b?style=flat-square" alt="Version 1.2.0" />
+    <img src="https://img.shields.io/badge/version-1.3.0-18181b?style=flat-square" alt="Version 1.3.0" />
     <img src="https://img.shields.io/badge/node-%3E%3D18-3b82f6?style=flat-square" alt="Node.js >= 18" />
     <img src="https://img.shields.io/badge/Antigravity-MCP%20App%20Plugin-10b981?style=flat-square" alt="Antigravity Plugin" />
     <img src="https://img.shields.io/badge/Colab%20GPU-G4%20%7C%20A100%20%7C%20L4%20%7C%20T4-f59e0b?style=flat-square" alt="Colab GPU Worker" />
@@ -24,7 +24,7 @@
   <tr>
     <td width="50%">
       <img src="./assets/screenshots/studio-workflow-dark.png" alt="节点式工作流画布（深色主题）" />
-      <p align="center"><sub><strong>节点式创意工作流画布（深色）</strong> — 17 种专业节点、5 色强类型端口、远程 GPU 模块与自动分层排版</sub></p>
+      <p align="center"><sub><strong>节点式创意工作流画布（深色）</strong> — 18 种专业节点、5 色强类型端口、远程 GPU 模块与自动分层排版</sub></p>
     </td>
     <td width="50%">
       <img src="./assets/screenshots/studio-workflow-light.png" alt="工作流实时运行进度与浅色主题" />
@@ -55,7 +55,19 @@
 
 ---
 
-## v1.2.0 核心新特性
+## v1.3.0 核心新特性
+
+### MiniMax-H3（Ref2VA / FL2VA）全模态音画视频与动作复刻
+- **18 种强类型节点 · 5 色端口 · 6 套内置预设**：新增独立 **`MiniMax-H3 视频 (minimax_h3_video)`** 节点、在 `motion_transfer` 中集成第 3 引擎 **`MiniMax-H3`**，并内置 **`preset_minimax_h3_r2v`** 预设模板：
+  - **`MiniMax-H3 视频 (minimax_h3_video)`**：24fps 音画同步视频生成，原生支持 **`多视图 Ref2VA`（`r2v`，多视角 `refImages` + `refVideo` + `refAudio`）**、**`图生 I2V`（`i2v`）** 与 **`首尾帧 FLF2V`（`flf2v`）** 三种模式；同时输出主 `video` 与独立 `audio` 音轨；提供 `480p (864×480)` / `576p (1024×576)` / `768p (1344×768)`、`5s (124f)` / `8s (192f)` / `10s (243f)` / `15s (362f)` 时长、`Turbo 4 步` / `Turbo 8 步`（I2V/FLF2V）/ `原生 20 步` 档位与可选 **3D 潜空间 1.5× 重绘增强**。
+  - **`动作复刻 (motion_transfer)` 新增 MiniMax-H3 引擎**：支持多视角 `auxCharacter` 辅助参考图（`multiple: true`）、`Turbo 4 步` / `精修 20 步` 推理档位、可选 **姿态 ControlNet 硬对齐锁**（`useControlNet` + `controlNetStrength`）、**3D 潜空间 1.5× 重绘增强** 与 24fps · 5s（124 帧）单窗分段基准。
+  - **`ComfyUI_H3` 双目录环境隔离**：MiniMax-H3 独立部署在 `ComfyUI_H3` 目录，与 Wan 2.2 / SteadyDancer 所在 `ComfyUI` 彻底解耦，杜绝 PyTorch 与自定义节点依赖冲突，同时共享 Drive `EnvCache` 快速恢复。
+  - **L4 (24GB) 实测基准**：已在 Colab **L4 (24GB)** 上完成 `480p (864×480)` 24fps 5s（124 帧）单窗 Turbo 4 步端到端实测验证（FP8/offload 稳定运行，并支持 `576p`/`768p` 与 3D 潜空间 1.5× 重绘；A100 40GB / G4 96GB 可进一步加速高分辨率与 20 步精修）。
+  - **T4 显存/内存 Fail-Fast 拦截（`GPU_VRAM_OR_RAM_INSUFFICIENT`）**：前端节点与服务端预检均自动识别 `< 20 GB` 显存显卡（如 T4 16GB），运行 MiniMax-H3 前直接阻断并提示切换 L4 / A100 / G4，绝不空烧 Colab CU。
+
+---
+
+## v1.2.0 架构特性回顾
 
 ### 远程 GPU Worker 与 6 大开源 GPU 节点
 - **17 种强类型节点 · 5 色端口 · 5 套内置预设**：新增玫红色 `audio`（`#ec4899`）音频端口、本地 `视频输入 (video_input)`（内置 FFmpeg 预压缩）、`视频拼接 (video_concat)` 单视频 + BGM 混音、`preset_mmd_motion_bgm`（动作复刻 + AI 配乐）预设，以及 6 个由 Colab GPU 驱动的推理节点：
@@ -102,7 +114,8 @@
 ### Colab 远程 GPU Worker 推理引擎
 | 节点 | 底层模型 / 引擎 | 推荐显卡 | T4 (16GB) 兼容性 |
 | :--- | :--- | :--- | :--- |
-| `motion_transfer` | Wan 2.2 Animate-14B (FP8 Scaled / LightX2V) · SteadyDancer-14B | G4 / A100 / L4（`>= 24GB`） | 自动切换 ONNX OpenPose + AnimateDiff + IP-Adapter 轻量回退 |
+| `minimax_h3_video` | MiniMax-H3（Ref2VA / FL2VA，24fps 音画同步 + 3D 潜空间 1.5×） | G4 / A100 / L4（`>= 24GB`） | 不支持 — Fail-Fast 拦截（`GPU_VRAM_OR_RAM_INSUFFICIENT`） |
+| `motion_transfer` | Wan 2.2 Animate-14B (FP8 Scaled / LightX2V) · SteadyDancer-14B · MiniMax-H3 (Ref2VA) | G4 / A100 / L4（`>= 24GB`） | Wan 2.2 自动切换 ONNX OpenPose 回退；MiniMax-H3 Fail-Fast |
 | `video_upscale` | Real-ESRGAN（通用 / 动漫 v3 / 动漫 6B）+ GPU RIFE 4.9 | T4 / L4 / A100 / G4 | 流畅 |
 | `bgm_gen` | ACE-Step 1.5 | T4 / L4 / A100 / G4 | 流畅 |
 | `sfx_gen` | MMAudio | T4 / L4 / A100 / G4 | 流畅 |
@@ -176,7 +189,7 @@ Google Flow 项目页会加载 `www.google.com/recaptcha/enterprise.js`。代理
 - **严格不绕过验证与风控（`AUTH_REQUIRED` / `CAPTCHA_OR_CHALLENGE`）**：遇到登录墙、二次验证、交互式 CAPTCHA 或 `PUBLIC_ERROR_UNUSUAL_ACTIVITY` 时立即暂停并保留上游缓存，绝不尝试绕过。
 - **积分与 Colab CU 熔断保护**：
   - **Flow 积分**：执行前自动预检 `maxCreditsPerRun`（`CREDIT_CAP_EXCEEDED`）与 `minCreditsReserve`（`CREDIT_RESERVE_REACHED`），绝不点击任何付费/升级弹窗（`INSUFFICIENT_CREDITS`）。
-  - **Colab 算力**：强制校验有序 `allowedGpus` 机型白名单（`GPU_MODEL_BLOCKED`）与月度 CU 估算上限（`CU_CAP_EXCEEDED`）；内置双定时器看门狗（闲置 15 分钟 / 单会话 180 分钟带运行中任务宽限自动 `unassign()`）、`releaseAfterRun` 完工秒释放、95 MiB 非本机上传预检，且远程 GPU 失败或 OOM 时**绝不自动重试**。
+  - **Colab 算力与硬件预检**：强制校验有序 `allowedGpus` 机型白名单（`GPU_MODEL_BLOCKED`）、月度 CU 估算上限（`CU_CAP_EXCEEDED`）与 MiniMax-H3 的 T4/<20GB 显存 Fail-Fast（`GPU_VRAM_OR_RAM_INSUFFICIENT`）；内置双定时器看门狗（闲置 15 分钟 / 单会话 180 分钟带运行中任务宽限自动 `unassign()`）、`releaseAfterRun` 完工秒释放、95 MiB 非本机上传预检，且远程 GPU 失败或 OOM 时**绝不自动重试**。
 - **隐私与凭据安全**：Bearer Token 与 Cookie 永不回显在界面状态、工作流导出或错误日志中；无遥测、无隐藏外呼。
 - **免责声明**：本项目为非官方社区插件，与 Google 无官方关联，使用时请遵守 Google Flow 与 Google Colab 服务条款。
 
@@ -186,7 +199,7 @@ Google Flow 项目页会加载 `www.google.com/recaptcha/enterprise.js`。代理
 
 ```text
 agy-google-flow/
-├── plugin.json                     # Antigravity 插件清单 (v1.2.0)
+├── plugin.json                     # Antigravity 插件清单 (v1.3.0)
 ├── mcp_config.json                 # 双 stdio MCP 服务（studio + 纯 Node.js colab）
 ├── assets/                         # 图标与工作台截图
 ├── colab/
@@ -208,8 +221,8 @@ agy-google-flow/
 │   ├── browser.mjs                 # Playwright Chromium 管理、登录认证、同步与远端删除
 │   ├── flow-driver.mjs             # Composer 自动化（生图/生视频/首尾帧/参考素材/配乐）
 │   ├── job-runner.mjs              # FIFO 串行任务队列与可配冷却间隔
-│   ├── workflow-schemas.mjs        # 17 节点、5 端口类型的 Zod 校验与 DAG 验证
-│   ├── workflow-presets.mjs        # 5 套内置创意工作流预设
+│   ├── workflow-schemas.mjs        # 18 节点、5 端口类型的 Zod 校验与 DAG 验证
+│   ├── workflow-presets.mjs        # 6 套内置创意工作流预设
 │   ├── workflow-layout.mjs         # 无碰撞分层 DAG 自动排版引擎
 │   ├── workflow-store.mjs          # 工作流/运行历史持久化、原子补丁与脱敏导入导出
 │   ├── workflow-runner.mjs         # DAG 执行引擎、跨运行缓存、分段动作复刻与 waiting_worker

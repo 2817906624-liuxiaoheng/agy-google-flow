@@ -45,6 +45,7 @@ import {
   Undo2,
   Upload,
   UserCheck,
+  Video,
   X,
   XCircle,
 } from "lucide-react";
@@ -123,6 +124,7 @@ const NODE_PALETTE: Array<{
   { type: "bgm_gen", labelKey: "wfNodeBgmGen", Icon: Music },
   { type: "video_upscale", labelKey: "wfNodeVideoUpscale", Icon: Sparkles },
   { type: "motion_transfer", labelKey: "wfNodeMotionTransfer", Icon: UserCheck },
+  { type: "minimax_h3_video", labelKey: "wfNodeMinimaxH3Video", Icon: Video },
   { type: "sfx_gen", labelKey: "wfNodeSfxGen", Icon: AudioLines },
   { type: "tts_lipsync", labelKey: "wfNodeTtsLipsync", Icon: Mic },
   { type: "video_matting", labelKey: "wfNodeVideoMatting", Icon: Layers },
@@ -174,6 +176,7 @@ const NODE_TYPE_LABEL_KEY: Record<WorkflowNodeType, I18nKey> = {
   sfx_gen: "wfNodeSfxGen",
   tts_lipsync: "wfNodeTtsLipsync",
   video_matting: "wfNodeVideoMatting",
+  minimax_h3_video: "wfNodeMinimaxH3Video",
 };
 
 function getNodeStatusMeta(
