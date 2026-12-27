@@ -134,7 +134,11 @@ const STATIC_PORT_SPECS: Record<Exclude<WorkflowNodeType, "template" | "video_co
     outputs: [],
   },
   bgm_gen: {
-    inputs: [{ id: "prompt", type: "text", accepts: ["text"], multiple: false }],
+    inputs: [
+      { id: "prompt", type: "text", accepts: ["text"], multiple: false },
+      { id: "lyrics", type: "text", accepts: ["text"], multiple: false },
+      { id: "refAudio", type: "audio", accepts: ["audio"], multiple: false },
+    ],
     outputs: [{ id: "audio", type: "audio" }],
   },
   video_upscale: {
@@ -407,10 +411,14 @@ export function getDefaultNodeConfig(type: WorkflowNodeType): WorkflowNodeConfig
       return { label: "" };
     case "bgm_gen":
       return {
+        engine: "acestep_15",
         prompt: "",
         durationSec: 15,
         instrumental: true,
         tags: "",
+        lyrics: "",
+        bpm: null,
+        vocalLanguage: "auto",
         seed: null,
       };
     case "video_upscale":
@@ -430,11 +438,15 @@ export function getDefaultNodeConfig(type: WorkflowNodeType): WorkflowNodeConfig
       };
     case "motion_transfer":
       return {
-        engine: "wan22_animate",
+        engine: "minimax_h3",
         prompt: "",
         mode: "move",
         resolution: "480p",
         steps: 6,
+        stepsMode: "turbo",
+        useControlNet: false,
+        controlNetStrength: 0.8,
+        latentUpscale: false,
         poseStrengthSpatial: 1.0,
         poseStrengthTemporal: 1.0,
         faceStrength: 1.0,
@@ -444,8 +456,8 @@ export function getDefaultNodeConfig(type: WorkflowNodeType): WorkflowNodeConfig
         maskExpandPx: 16,
         useRelightLora: false,
         autoSplit: true,
-        maxSegmentSec: 12,
-        segmentOverlapSec: 0.5,
+        maxSegmentSec: 5,
+        segmentOverlapSec: 0,
         sceneThreshold: 0.35,
         preserveAudio: true,
         precompress: true,
@@ -701,7 +713,7 @@ const LAYOUT_ESTIMATED_HEIGHT: Record<WorkflowNodeType, number> = {
   output: 210,
   template: 245,
   frame_extract: 245,
-  bgm_gen: 260,
+  bgm_gen: 340,
   sfx_gen: 255,
   video_matting: 265,
   media: 290,

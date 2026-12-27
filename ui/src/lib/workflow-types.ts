@@ -145,11 +145,18 @@ export interface OutputNodeConfig {
   label: string;
 }
 
+export type BgmGenEngine = "acestep_15" | "diffrhythm_2";
+export type BgmVocalLanguage = "auto" | "zh" | "ja" | "en" | "ko";
+
 export interface BgmGenNodeConfig {
+  engine?: BgmGenEngine;
   prompt: string;
   durationSec: number;
   instrumental: boolean;
   tags: string;
+  lyrics?: string;
+  bpm?: number | null;
+  vocalLanguage?: BgmVocalLanguage;
   seed: number | null;
 }
 

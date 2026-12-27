@@ -2,7 +2,7 @@
   <img src="./assets/logo.svg" alt="Google Flow Studio" width="84" height="84" />
   <h1>Google Flow Studio（Antigravity 插件）</h1>
   <p>
-    在 Antigravity 侧边栏与对话中直接驱动 <a href="https://flow.google.com">Google Flow</a> 与按需拉起的 <strong>Colab 远程 GPU Worker</strong> — 提供 18 种节点的创意工作流画布与 AI 双向同步、Nano Banana / Omni / Veo 生成，以及 MiniMax-H3 全模态音画视频/动作复刻、Wan 2.2 Animate / SteadyDancer 动作复刻、Real-ESRGAN + GPU RIFE 4.9 超分补帧、ACE-Step 配乐、MMAudio 音效、TTS 口型同步与 SAM2 人像抠像。
+    在 Antigravity 侧边栏与对话中直接驱动 <a href="https://flow.google.com">Google Flow</a> 与按需拉起的 <strong>Colab 远程 GPU Worker</strong> — 提供 18 种节点的创意工作流画布与 AI 双向同步、以 <strong>MiniMax-H3 全模态音画视频/动作复刻</strong>为默认首选视频引擎，并支持 Nano Banana / Omni / Veo 生成、Wan 2.2 Animate / SteadyDancer 回退、Real-ESRGAN + GPU RIFE 4.9 超分补帧、<strong>ACE-Step 1.5 + DiffRhythm 2</strong> 双引擎 AI 配乐、MMAudio 音效、TTS 口型同步与 SAM2 人像抠像。
   </p>
   <p>
     <a href="./README.md">English</a> · <strong>简体中文</strong>
@@ -57,10 +57,11 @@
 
 ## v1.3.0 核心新特性
 
-### MiniMax-H3（Ref2VA / FL2VA）全模态音画视频与动作复刻
-- **18 种强类型节点 · 5 色端口 · 6 套内置预设**：新增独立 **`MiniMax-H3 视频 (minimax_h3_video)`** 节点、在 `motion_transfer` 中集成第 3 引擎 **`MiniMax-H3`**，并内置 **`preset_minimax_h3_r2v`** 预设模板：
-  - **`MiniMax-H3 视频 (minimax_h3_video)`**：24fps 音画同步视频生成，原生支持 **`多视图 Ref2VA`（`r2v`，多视角 `refImages` + `refVideo` + `refAudio`）**、**`图生 I2V`（`i2v`）** 与 **`首尾帧 FLF2V`（`flf2v`）** 三种模式；同时输出主 `video` 与独立 `audio` 音轨；提供 `480p (864×480)` / `576p (1024×576)` / `768p (1344×768)`、`5s (124f)` / `8s (192f)` / `10s (243f)` / `15s (362f)` 时长、`Turbo 4 步` / `Turbo 8 步`（I2V/FLF2V）/ `原生 20 步` 档位与可选 **3D 潜空间 1.5× 重绘增强**。
-  - **`动作复刻 (motion_transfer)` 新增 MiniMax-H3 引擎**：支持多视角 `auxCharacter` 辅助参考图（`multiple: true`）、`Turbo 4 步` / `精修 20 步` 推理档位、可选 **姿态 ControlNet 硬对齐锁**（`useControlNet` + `controlNetStrength`）、**3D 潜空间 1.5× 重绘增强** 与 24fps · 5s（124 帧）单窗分段基准。
+### MiniMax-H3 首选默认视频与动作复刻 + 双引擎 AI 配乐（ACE-Step 1.5 & DiffRhythm 2）
+- **18 种强类型节点 · 5 色端口 · 6 套内置预设**：确立 **MiniMax-H3** 为视频生成（`minimax_h3_video` 置顶视频区首位、`preset_minimax_h3_r2v` 置顶预设首位）与动作复刻（`motion_transfer` 默认 `engine: "minimax_h3"`）的默认首选引擎，同时升级 `bgm_gen` 为双引擎配乐节点：
+  - **`MiniMax-H3 视频 (minimax_h3_video，首选视频节点)`**：24fps 音画同步视频生成，原生支持 **`多视图 Ref2VA`（`r2v`，多视角 `refImages` + `refVideo` + `refAudio`）**、**`图生 I2V`（`i2v`）** 与 **`首尾帧 FLF2V`（`flf2v`）** 三种模式；同时输出主 `video` 与独立 `audio` 音轨；提供 `480p (864×480)` / `576p (1024×576)` / `768p (1344×768)`、`5s (124f)` / `8s (192f)` / `10s (243f)` / `15s (362f)` 时长、`Turbo 4 步` / `Turbo 8 步`（I2V/FLF2V）/ `原生 20 步` 档位与可选 **3D 潜空间 1.5× 重绘增强**。
+  - **`动作复刻 (motion_transfer，默认 minimax_h3)`**：默认采用 **`MiniMax-H3`**（同时保留 `wan22_animate` 与 `steadydancer` 用于 T4 或显式回退），支持多视角 `auxCharacter` 辅助参考图（`multiple: true`）、`Turbo 4 步` / `精修 20 步` 推理档位、可选 **姿态 ControlNet 硬对齐锁**（`useControlNet` + `controlNetStrength`）、**3D 潜空间 1.5× 重绘增强** 与 24fps · 5s（124 帧）单窗分段基准。
+  - **双引擎 `AI 配乐 (bgm_gen)`**：内置 **ACE-Step 1.5（默认）**（支持纯音乐/人声、BPM 30–300、多语种人声选择 `auto/zh/ja/en/ko`、歌词与风格参考音频端口、5–210s 时长）与 **DiffRhythm 2（可选）**（擅长 ~10s 极速生成带 `[verse]`/`[chorus]` 歌词的人声歌曲）。
   - **`ComfyUI_H3` 双目录环境隔离**：MiniMax-H3 独立部署在 `ComfyUI_H3` 目录，与 Wan 2.2 / SteadyDancer 所在 `ComfyUI` 彻底解耦，杜绝 PyTorch 与自定义节点依赖冲突，同时共享 Drive `EnvCache` 快速恢复。
   - **L4 (24GB) 实测基准**：已在 Colab **L4 (24GB)** 上完成 `480p (864×480)` 24fps 5s（124 帧）单窗 Turbo 4 步端到端实测验证（FP8/offload 稳定运行，并支持 `576p`/`768p` 与 3D 潜空间 1.5× 重绘；A100 40GB / G4 96GB 可进一步加速高分辨率与 20 步精修）。
   - **T4 显存/内存 Fail-Fast 拦截（`GPU_VRAM_OR_RAM_INSUFFICIENT`）**：前端节点与服务端预检均自动识别 `< 20 GB` 显存显卡（如 T4 16GB），运行 MiniMax-H3 前直接阻断并提示切换 L4 / A100 / G4，绝不空烧 Colab CU。
@@ -74,7 +75,7 @@
   - **`动作复刻 (motion_transfer)`**：无头 ComfyUI + Kijai **Wan 2.2 Animate-14B FP8 Scaled / LightX2V** 与可切换 **SteadyDancer-14B (I2V)** 双引擎；两阶段 ONNX CUDA 姿态门控 + One-Euro 防抖滤波；针对 2D 动漫深度优化（1px 精细手部骨架、动态 `0.35` 动漫手部阈值补丁、`face_padding=0` + 可调表情强度 `faceStrength`、三档步数快捷预设：`极速 6 步` / `精修 10 步 CFG 1.5` / `原生 16 步`）；支持 `move` / `mix`（像素级遮罩 + Relight LoRA）与 `auxCharacter` 辅助视角参考；T4 (16GB) 自动切换 ONNX OpenPose + AnimateDiff + IP-Adapter 轻量回退。
   - **长视频无缝自动分段引擎**：内置硬切镜检测 + **低运动谷点避转身智能切分**（自动避开高速转身/运镜中段下刀）、**跨段 `start_ref_image` 像素级锁帧续拍**（支持链式缓存失效、硬切镜自动隔离与 `targetOutFrames` 精确 16fps 帧同步）、16fps 无损拼接、原视频音轨无损回贴，以及单段落盘缓存断点续跑。
   - **`超分补帧 (video_upscale)`**：分块 Real-ESRGAN（通用模型 + 动漫专用 `realesr-animevideov3` / `RealESRGAN_x4plus_anime_6B`，2x/4x）+ 流式 **GPU RIFE 4.9** 切镜防重影补帧（`24 / 30 / 60 FPS`）。
-  - **`AI 配乐 (bgm_gen)`**：基于 **ACE-Step 1.5** 生成高质量器乐或人声配乐。
+  - **`AI 配乐 (bgm_gen)`**：支持 **ACE-Step 1.5（默认）** 与 **DiffRhythm 2** 双引擎，覆盖高质量纯音乐配乐与极速带歌词人声歌曲。
   - **`视频音效 (sfx_gen)`**：基于 **MMAudio** 生成与视频画面帧同步的拟音与环境音效。
   - **`配音口型 (tts_lipsync)`**：**CosyVoice / Kokoro** 语音合成 + **LatentSync** 驱动唇形同步。
   - **`人像抠像 (video_matting)`**：**YOLOv10m + SAM2 + MatAnyone** 像素级主体抠图，同时输出主体视频与 `mask` 通道（可直接连入 `motion_transfer` 的 `mix` 精细遮罩端口）。
@@ -114,10 +115,10 @@
 ### Colab 远程 GPU Worker 推理引擎
 | 节点 | 底层模型 / 引擎 | 推荐显卡 | T4 (16GB) 兼容性 |
 | :--- | :--- | :--- | :--- |
-| `minimax_h3_video` | MiniMax-H3（Ref2VA / FL2VA，24fps 音画同步 + 3D 潜空间 1.5×） | G4 / A100 / L4（`>= 24GB`） | 不支持 — Fail-Fast 拦截（`GPU_VRAM_OR_RAM_INSUFFICIENT`） |
-| `motion_transfer` | Wan 2.2 Animate-14B (FP8 Scaled / LightX2V) · SteadyDancer-14B · MiniMax-H3 (Ref2VA) | G4 / A100 / L4（`>= 24GB`） | Wan 2.2 自动切换 ONNX OpenPose 回退；MiniMax-H3 Fail-Fast |
+| `minimax_h3_video` | **MiniMax-H3（首选视频）** — Ref2VA / FL2VA，24fps 音画同步 + 3D 潜空间 1.5× | G4 / A100 / L4（`>= 24GB`） | 不支持 — Fail-Fast 拦截（`GPU_VRAM_OR_RAM_INSUFFICIENT`） |
+| `motion_transfer` | **MiniMax-H3（默认）** · Wan 2.2 Animate-14B (FP8 Scaled / LightX2V) · SteadyDancer-14B | G4 / A100 / L4（`>= 24GB`） | Wan 2.2 自动切换 ONNX OpenPose 回退；MiniMax-H3 Fail-Fast |
 | `video_upscale` | Real-ESRGAN（通用 / 动漫 v3 / 动漫 6B）+ GPU RIFE 4.9 | T4 / L4 / A100 / G4 | 流畅 |
-| `bgm_gen` | ACE-Step 1.5 | T4 / L4 / A100 / G4 | 流畅 |
+| `bgm_gen` | **ACE-Step 1.5（默认）** · **DiffRhythm 2**（极速带歌词人声歌曲） | T4 / L4 / A100 / G4 | 流畅 |
 | `sfx_gen` | MMAudio | T4 / L4 / A100 / G4 | 流畅 |
 | `tts_lipsync` | CosyVoice / Kokoro + LatentSync | T4 / L4 / A100 / G4 | 流畅 |
 | `video_matting` | YOLOv10m + SAM2 + MatAnyone | T4 / L4 / A100 / G4 | 流畅 |

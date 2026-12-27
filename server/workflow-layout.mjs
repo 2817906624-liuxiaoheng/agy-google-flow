@@ -5,7 +5,7 @@ const ESTIMATED_NODE_HEIGHT = Object.freeze({
   output: 210,
   template: 245,
   frame_extract: 245,
-  bgm_gen: 260,
+  bgm_gen: 340,
   sfx_gen: 255,
   video_matting: 265,
   media: 290,

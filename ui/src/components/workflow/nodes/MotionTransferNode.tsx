@@ -20,11 +20,11 @@ export const MotionTransferNode: React.FC<NodeProps<RfWorkflowNode>> = ({
   const runtime = useWorkflowRuntime();
   const cfg = (data?.config || {}) as Partial<MotionTransferNodeConfig>;
   const engine: MotionTransferEngine =
-    cfg.engine === "steadydancer"
-      ? "steadydancer"
-      : cfg.engine === "minimax_h3"
-        ? "minimax_h3"
-        : "wan22_animate";
+    cfg.engine === "wan22_animate"
+      ? "wan22_animate"
+      : cfg.engine === "steadydancer"
+        ? "steadydancer"
+        : "minimax_h3";
   const isH3 = engine === "minimax_h3";
   const mode: "move" | "mix" =
     engine === "wan22_animate" && cfg.mode === "mix" ? "mix" : "move";
@@ -182,9 +182,9 @@ export const MotionTransferNode: React.FC<NodeProps<RfWorkflowNode>> = ({
           <div className="wf-seg-row" role="group" aria-label={t("wfMotionEngineLabel")}>
             {(
               [
+                { id: "minimax_h3", label: t("wfMotionEngineMinimaxH3") },
                 { id: "wan22_animate", label: t("wfMotionEngineWan22") },
                 { id: "steadydancer", label: t("wfMotionEngineSteadyDancer") },
-                { id: "minimax_h3", label: t("wfMotionEngineMinimaxH3") },
               ] as const
             ).map((opt) => (
               <button
@@ -197,6 +197,7 @@ export const MotionTransferNode: React.FC<NodeProps<RfWorkflowNode>> = ({
                   runtime.onUpdateNodeConfig(id, (prev) => {
                     const next: Record<string, unknown> = { ...prev, engine: opt.id };
                     const curRes = String(prev.resolution || "480p");
+                    const wasH3 = !prev.engine || prev.engine === "minimax_h3";
                     if (opt.id === "minimax_h3") {
                       next.resolution =
                         curRes === "720p"
@@ -217,10 +218,16 @@ export const MotionTransferNode: React.FC<NodeProps<RfWorkflowNode>> = ({
                       if (opt.id === "steadydancer") {
                         next.mode = "move";
                       }
-                      if (prev.engine === "minimax_h3" && Number(prev.maxSegmentSec) === 5) {
+                      if (
+                        wasH3 &&
+                        (prev.maxSegmentSec === undefined || Number(prev.maxSegmentSec) === 5)
+                      ) {
                         next.maxSegmentSec = 12;
                       }
-                      if (prev.engine === "minimax_h3" && Number(prev.segmentOverlapSec) === 0) {
+                      if (
+                        wasH3 &&
+                        (prev.segmentOverlapSec === undefined || Number(prev.segmentOverlapSec) === 0)
+                      ) {
                         next.segmentOverlapSec = 0.5;
                       }
                     }

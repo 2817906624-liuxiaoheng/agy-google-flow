@@ -27,6 +27,7 @@ import {
   getRequiredCapabilityForNode,
 } from "../server/workflow-runner.mjs";
 import {
+  BgmGenConfigSchema,
   MinimaxH3VideoConfigSchema,
   MotionTransferConfigSchema,
   NODE_TYPES,
@@ -379,7 +380,7 @@ test("FlowWorkflowRunner executes all 6 remote GPU nodes, video_input precompres
     nodes: [
       { id: "m_char", type: "media", position: { x: 0, y: 0 }, data: { config: { mediaPaths: [charPng], mode: "list" } } },
       { id: "v_in", type: "video_input", position: { x: 0, y: 120 }, data: { config: { videoPath: rawVideo, precompress: true, targetResolution: "480p", maxFps: 24 } } },
-      { id: "mt", type: "motion_transfer", position: { x: 240, y: 60 }, data: { config: { mode: "move", resolution: "480p", steps: 16, precompress: true } } },
+      { id: "mt", type: "motion_transfer", position: { x: 240, y: 60 }, data: { config: { engine: "wan22_animate", mode: "move", resolution: "480p", steps: 16, precompress: true } } },
       { id: "up", type: "video_upscale", position: { x: 460, y: 60 }, data: { config: { scale: 2, targetFps: "60", denoise: 0.3 } } },
       { id: "mat", type: "video_matting", position: { x: 680, y: 60 }, data: { config: { mode: "matting", backgroundColor: "green", refineEdges: true } } },
       { id: "p_bgm", type: "prompt", position: { x: 0, y: 260 }, data: { config: { text: "epic synth" } } },
@@ -929,13 +930,13 @@ test("motion_transfer preserves backward-compatible wan22_animate fingerprints a
     }),
   });
 
-  // 1. Legacy wan22_animate workflow without engine/strength fields
+  // 1. Explicit wan22_animate workflow without strength fields
   const wf = wfStore.saveWorkflow({
     name: "MT Engine Compat Test",
     nodes: [
       { id: "m_char", type: "media", position: { x: 0, y: 0 }, data: { config: { mediaPaths: [charImg], mode: "single" } } },
       { id: "v_in", type: "video_input", position: { x: 0, y: 120 }, data: { config: { videoPath: drvVid, precompress: false } } },
-      { id: "mt", type: "motion_transfer", position: { x: 240, y: 60 }, data: { config: { prompt: "anime dance", mode: "move", resolution: "480p", steps: 6, precompress: false } } },
+      { id: "mt", type: "motion_transfer", position: { x: 240, y: 60 }, data: { config: { engine: "wan22_animate", prompt: "anime dance", mode: "move", resolution: "480p", steps: 6, precompress: false } } },
     ],
     edges: [
       { id: "e1", source: "m_char", sourceHandle: "image", target: "mt", targetHandle: "character" },
@@ -1160,7 +1161,7 @@ test("motion_transfer precompresses maskVideo in mix mode, strips mask/relight i
         id: "mt",
         type: "motion_transfer",
         position: { x: 240, y: 80 },
-        data: { config: { mode: "mix", resolution: "480p", steps: 6, precompress: true, useRelightLora: true } },
+        data: { config: { engine: "wan22_animate", mode: "mix", resolution: "480p", steps: 6, precompress: true, useRelightLora: true } },
       },
       {
         id: "up",
@@ -1238,7 +1239,7 @@ test("motion_transfer precompresses maskVideo in mix mode, strips mask/relight i
       { id: "m_char", type: "media", position: { x: 0, y: 0 }, data: { config: { mediaPaths: [charImg], mode: "single" } } },
       { id: "v_drv", type: "video_input", position: { x: 0, y: 80 }, data: { config: { videoPath: drvVid, precompress: false } } },
       { id: "matte", type: "video_matting", position: { x: 0, y: 160 }, data: { config: { mode: "matting" } } },
-      { id: "mt", type: "motion_transfer", position: { x: 240, y: 80 }, data: { config: { mode: "move", resolution: "480p", steps: 6, precompress: false } } },
+      { id: "mt", type: "motion_transfer", position: { x: 240, y: 80 }, data: { config: { engine: "wan22_animate", mode: "move", resolution: "480p", steps: 6, precompress: false } } },
     ],
     edges: [
       { id: "e1", source: "m_char", sourceHandle: "image", target: "mt", targetHandle: "character" },
@@ -1363,6 +1364,7 @@ test("motion_transfer auto-splits long video on scene cuts, resumes cached segme
         position: { x: 260, y: 60 },
         data: {
           config: {
+            engine: "wan22_animate",
             resolution: "720p",
             steps: 6,
             autoSplit: true,
@@ -1490,7 +1492,7 @@ test("motion_transfer auto-splits long video on scene cuts, resumes cached segme
         id: "mt",
         type: "motion_transfer",
         position: { x: 260, y: 60 },
-        data: { config: { resolution: "720p", steps: 6, autoSplit: false, precompress: false, faceStrength: 1.2 } },
+        data: { config: { engine: "wan22_animate", resolution: "720p", steps: 6, autoSplit: false, precompress: false, faceStrength: 1.2 } },
       },
     ],
     edges: [
@@ -1977,21 +1979,32 @@ test("real ffmpeg detectMotionCurve and extractLastVideoFrame work end-to-end on
 test("MiniMax-H3 Phase 1+2 schemas, port specs, preset_minimax_h3_r2v DAG, and alignMinimaxH3FrameCount", () => {
   assert.ok(NODE_TYPES.includes("minimax_h3_video"));
 
-  // motion_transfer(engine="minimax_h3") defaults vs wan22_animate defaults
+  // motion_transfer default (minimax_h3) vs explicit wan22_animate / steadydancer defaults
+  const defaultMt = MotionTransferConfigSchema.parse({});
+  assert.equal(defaultMt.engine, "minimax_h3");
+  assert.equal(defaultMt.maxSegmentSec, 5);
+  assert.equal(defaultMt.segmentOverlapSec, 0);
+  assert.equal(defaultMt.stepsMode, "turbo");
+  assert.equal(defaultMt.useControlNet, false);
+  assert.equal(defaultMt.latentUpscale, false);
+  assert.equal(defaultMt.resolution, "480p");
+
   const h3Mt = MotionTransferConfigSchema.parse({ engine: "minimax_h3" });
   assert.equal(h3Mt.engine, "minimax_h3");
   assert.equal(h3Mt.maxSegmentSec, 5);
   assert.equal(h3Mt.segmentOverlapSec, 0);
-  assert.equal(h3Mt.stepsMode, "turbo");
-  assert.equal(h3Mt.useControlNet, false);
-  assert.equal(h3Mt.latentUpscale, false);
-  assert.equal(h3Mt.resolution, "480p");
 
-  const wanMt = MotionTransferConfigSchema.parse({});
+  const wanMt = MotionTransferConfigSchema.parse({ engine: "wan22_animate" });
   assert.equal(wanMt.engine, "wan22_animate");
   assert.equal(wanMt.maxSegmentSec, 12);
   assert.equal(wanMt.segmentOverlapSec, 0.5);
   assert.equal(wanMt.steps, 6);
+
+  const sdMt = MotionTransferConfigSchema.parse({ engine: "steadydancer" });
+  assert.equal(sdMt.engine, "steadydancer");
+  assert.equal(sdMt.maxSegmentSec, 12);
+  assert.equal(sdMt.segmentOverlapSec, 0.5);
+  assert.equal(sdMt.steps, 6);
 
   // Explicit overrides on minimax_h3 must be preserved
   const h3Custom = MotionTransferConfigSchema.parse({
@@ -2063,6 +2076,7 @@ test("MiniMax-H3 Phase 1+2 schemas, port specs, preset_minimax_h3_r2v DAG, and a
 });
 
 test("MiniMax-H3 capability on-demand isolation (waiting_worker & health check capability gate)", async (t) => {
+  assert.equal(getRequiredCapabilityForNode({ type: "motion_transfer", data: { config: {} } }), "minimax_h3");
   assert.equal(getRequiredCapabilityForNode({ type: "motion_transfer", data: { config: { engine: "wan22_animate" } } }), "motion_transfer");
   assert.equal(getRequiredCapabilityForNode({ type: "motion_transfer", data: { config: { engine: "steadydancer" } } }), "motion_transfer");
   assert.equal(getRequiredCapabilityForNode({ type: "motion_transfer", data: { config: { engine: "minimax_h3" } } }), "minimax_h3");
@@ -2231,7 +2245,7 @@ test("Fingerprint backward-compatibility for wan22_animate/steadydancer and mode
   const wanLegacy = {
     id: "mt",
     type: "motion_transfer",
-    data: { config: { mode: "move", resolution: "480p", steps: 6, precompress: true, seed: null } },
+    data: { config: { engine: "wan22_animate", mode: "move", resolution: "480p", steps: 6, precompress: true, seed: null } },
   };
   const wanWithH3Fields = {
     id: "mt",
@@ -3082,4 +3096,377 @@ test("P1-1 & P2-1: MiniMax-H3 4.0s segment forwards exact targetOutFrames=96 and
   const rWan576 = await runner.waitForRun(runner.startRun({ workflowId: wfWan576.id }).run.id, 5000);
   assert.equal(rWan576.run.status, "completed", rWan576.run.error);
   assert.equal(submitted[submitted.length - 1].resolution, "480p");
+});
+
+test("bgm_gen dual-engine (ACE-Step 1.5 default + DiffRhythm 2) schema, ports, fingerprint isolation, runner execution & oversize refAudio preflight", async (t) => {
+  // 1. Schema defaults & extended values + STATIC_PORT_SPECS.bgm_gen ports
+  const bgmDefault = BgmGenConfigSchema.parse({});
+  assert.deepEqual(bgmDefault, {
+    engine: "acestep_15",
+    prompt: "",
+    durationSec: 15,
+    instrumental: true,
+    tags: "",
+    lyrics: "",
+    bpm: null,
+    vocalLanguage: "auto",
+    seed: null,
+  });
+
+  const bgmDr2 = BgmGenConfigSchema.parse({
+    engine: "diffrhythm_2",
+    durationSec: 210,
+    instrumental: false,
+    lyrics: "[verse]\nHello world",
+    bpm: 128,
+    vocalLanguage: "ja",
+  });
+  assert.equal(bgmDr2.engine, "diffrhythm_2");
+  assert.equal(bgmDr2.durationSec, 210);
+  assert.equal(bgmDr2.instrumental, false);
+  assert.equal(bgmDr2.bpm, 128);
+  assert.equal(bgmDr2.vocalLanguage, "ja");
+
+  const bgmPorts = getNodePortSpec({ type: "bgm_gen", data: { config: bgmDefault } });
+  assert.deepEqual(
+    bgmPorts.inputs.map((p) => ({ id: p.id, type: p.type })),
+    [
+      { id: "prompt", type: "text" },
+      { id: "lyrics", type: "text" },
+      { id: "refAudio", type: "audio" },
+    ]
+  );
+  assert.deepEqual(
+    bgmPorts.outputs.map((p) => ({ id: p.id, type: p.type })),
+    [{ id: "audio", type: "audio" }]
+  );
+
+  // 2. Fingerprint backward-compatibility & isolation
+  const { dir, store, workflowStore, runner: fpRunner } = setupRunnerEnv(t);
+  const fpOf = (node, edges = [], upstreamOutputs = {}) => {
+    const wf = { id: "wf_bgm_fp", name: "bgm_fp", nodes: [node], edges };
+    const resolvedOutputs = new Map(Object.entries(upstreamOutputs));
+    const resolvedFps = new Map();
+    for (const k of Object.keys(upstreamOutputs)) resolvedFps.set(k, `fp_${k}`);
+    return fpRunner._computeNodeFingerprint(node, wf, resolvedOutputs, resolvedFps);
+  };
+
+  const legacyBgmNode = {
+    id: "bgm",
+    type: "bgm_gen",
+    data: {
+      config: {
+        prompt: "anime synth pop",
+        durationSec: 15,
+        instrumental: true,
+        tags: "j-pop",
+        seed: null,
+      },
+    },
+  };
+  const newDefaultBgmNode = {
+    id: "bgm",
+    type: "bgm_gen",
+    data: {
+      config: {
+        engine: "acestep_15",
+        prompt: "anime synth pop",
+        durationSec: 15,
+        instrumental: true,
+        tags: "j-pop",
+        lyrics: "",
+        bpm: null,
+        vocalLanguage: "auto",
+        seed: null,
+      },
+    },
+  };
+  const fpLegacy = fpOf(legacyBgmNode);
+  assert.equal(
+    fpOf(newDefaultBgmNode),
+    fpLegacy,
+    "Default acestep_15 config must stay 100% fingerprint-compatible with legacy bgm_gen config"
+  );
+
+  // Switching to diffrhythm_2 changes fingerprint
+  const dr2BgmNode = {
+    id: "bgm",
+    type: "bgm_gen",
+    data: {
+      config: {
+        ...newDefaultBgmNode.data.config,
+        engine: "diffrhythm_2",
+      },
+    },
+  };
+  assert.notEqual(fpOf(dr2BgmNode), fpLegacy, "Switching to diffrhythm_2 must change fingerprint");
+
+  // Both acestep_15 and diffrhythm_2 with instrumental=true ignore inactive wired lyrics edge
+  const lyricsEdge = [
+    { id: "e_lrc", source: "p_lrc", sourceHandle: "out", target: "bgm", targetHandle: "lyrics" },
+  ];
+  assert.equal(
+    fpOf(newDefaultBgmNode, lyricsEdge, { p_lrc: { out: "[verse]\nIgnored lyrics" } }),
+    fpLegacy,
+    "acestep_15 instrumental=true must ignore inactive lyrics edge in fingerprint"
+  );
+  const fpDr2Inst = fpOf(dr2BgmNode);
+  assert.equal(
+    fpOf(dr2BgmNode, lyricsEdge, { p_lrc: { out: "[verse]\nIgnored DR2 lyrics" } }),
+    fpDr2Inst,
+    "diffrhythm_2 instrumental=true must also ignore inactive lyrics edge in fingerprint"
+  );
+
+  // 3. Real Runner execution: acestep_15 with wired lyrics override + bpm + vocalLanguage + refAudio
+  let healthCalls = 0;
+  const submitted = [];
+  let oversizedRefDownload = false;
+  const refSfxVid = path.join(dir, "ref_sfx_src.mp4");
+  fs.writeFileSync(refSfxVid, Buffer.from("mp4-sfx-src"));
+
+  const bgmRunner = new FlowWorkflowRunner({
+    store,
+    workflowStore,
+    jobRunner: { enqueue() { throw new Error("unexpected"); }, waitForJob: async () => ({}) },
+    remoteWorkerClientFactory: () => ({
+      async healthCheck() {
+        healthCalls += 1;
+        return { ok: true, gpuName: "NVIDIA L4", vramTotalGb: 24, capabilities: ["bgm_gen", "sfx_gen"] };
+      },
+      async submitJob({ taskType, idempotencyKey, params, files }) {
+        const jobId = `rj_bgm_${submitted.length + 1}_${taskType}`;
+        submitted.push({ jobId, taskType, idempotencyKey, params, files: { ...files } });
+        return { jobId, status: "queued" };
+      },
+      async pollJobUntilDone(jobId) {
+        return {
+          jobId,
+          status: "completed",
+          progress: 100,
+          runtimeSec: 4,
+          outputMeta: { filename: "out.wav", mimeType: "audio/wav" },
+        };
+      },
+      async downloadArtifact(jobId, destPath) {
+        fs.mkdirSync(path.dirname(destPath), { recursive: true });
+        if (oversizedRefDownload && jobId.includes("sfx_gen")) {
+          const fd = fs.openSync(destPath, "w");
+          fs.ftruncateSync(fd, CLOUDFLARE_MAX_UPLOAD_BYTES + 1024 * 1024);
+          fs.closeSync(fd);
+          return { path: destPath, bytes: CLOUDFLARE_MAX_UPLOAD_BYTES + 1024 * 1024, sha256: "big", mimeType: "audio/wav" };
+        }
+        fs.writeFileSync(destPath, Buffer.from(`wav:${jobId}`));
+        return { path: destPath, bytes: 12, sha256: "ok", mimeType: "audio/wav" };
+      },
+      async cancelJob() { return { ok: true }; },
+      async shutdown() { return { ok: true }; },
+    }),
+  });
+  t.after(() => bgmRunner.shutdown());
+
+  const wfAceVocal = workflowStore.saveWorkflow({
+    name: "ACE-Step 1.5 Vocal + RefAudio",
+    nodes: [
+      { id: "p_style", type: "prompt", position: { x: 0, y: 0 }, data: { config: { text: "upbeat city pop" } } },
+      { id: "p_lyrics", type: "prompt", position: { x: 0, y: 100 }, data: { config: { text: "[verse]\n夜の街を駆け抜けて" } } },
+      { id: "v_src", type: "video_input", position: { x: 0, y: 200 }, data: { config: { videoPath: refSfxVid, precompress: false } } },
+      { id: "sfx_ref", type: "sfx_gen", position: { x: 200, y: 200 }, data: { config: { prompt: "synth chord ref" } } },
+      {
+        id: "bgm",
+        type: "bgm_gen",
+        position: { x: 420, y: 80 },
+        data: {
+          config: {
+            engine: "acestep_15",
+            prompt: "fallback prompt",
+            lyrics: "fallback config lyrics",
+            instrumental: false,
+            durationSec: 60,
+            bpm: 128,
+            vocalLanguage: "ja",
+            tags: "city-pop, funk",
+            seed: 77,
+          },
+        },
+      },
+    ],
+    edges: [
+      { id: "e1", source: "p_style", sourceHandle: "out", target: "bgm", targetHandle: "prompt" },
+      { id: "e2", source: "p_lyrics", sourceHandle: "out", target: "bgm", targetHandle: "lyrics" },
+      { id: "e3", source: "v_src", sourceHandle: "video", target: "sfx_ref", targetHandle: "video" },
+      { id: "e4", source: "sfx_ref", sourceHandle: "audio", target: "bgm", targetHandle: "refAudio" },
+    ],
+  });
+
+  const rAce = await bgmRunner.waitForRun(bgmRunner.startRun({ workflowId: wfAceVocal.id }).run.id, 5000);
+  assert.equal(rAce.run.status, "completed", rAce.run.error);
+  const aceSub = submitted.find((s) => s.taskType === "bgm_gen");
+  assert.ok(aceSub, "Expected bgm_gen submission for acestep_15");
+  assert.equal(aceSub.params.engine, "acestep_15");
+  assert.equal(aceSub.params.prompt, "upbeat city pop");
+  assert.equal(aceSub.params.lyrics, "[verse]\n夜の街を駆け抜けて", "Wired lyrics port must override config.lyrics");
+  assert.equal(aceSub.params.instrumental, false);
+  assert.equal(aceSub.params.bpm, 128);
+  assert.equal(aceSub.params.vocalLanguage, "ja");
+  assert.equal(aceSub.params.durationSec, 60);
+  assert.equal(aceSub.params.seed, 77);
+  assert.equal(aceSub.files.refAudio, rAce.run.nodeStates.sfx_ref.outputs.audio);
+
+  // 4. DiffRhythm 2 normal execution (with lyrics + style prompt + refAudio)
+  const wfDr2Ok = workflowStore.saveWorkflow({
+    name: "DiffRhythm 2 Valid Run",
+    nodes: [
+      { id: "v_src", type: "video_input", position: { x: 0, y: 0 }, data: { config: { videoPath: refSfxVid, precompress: false } } },
+      { id: "sfx_ref", type: "sfx_gen", position: { x: 200, y: 0 }, data: { config: { prompt: "acoustic guitar ref" } } },
+      {
+        id: "bgm_dr2",
+        type: "bgm_gen",
+        position: { x: 420, y: 0 },
+        data: {
+          config: {
+            engine: "diffrhythm_2",
+            prompt: "warm indie folk ballad",
+            tags: "acoustic, vocal",
+            instrumental: false,
+            lyrics: "[verse]\nWalking through the autumn rain",
+            durationSec: 45,
+          },
+        },
+      },
+    ],
+    edges: [
+      { id: "e1", source: "v_src", sourceHandle: "video", target: "sfx_ref", targetHandle: "video" },
+      { id: "e2", source: "sfx_ref", sourceHandle: "audio", target: "bgm_dr2", targetHandle: "refAudio" },
+    ],
+  });
+  const rDr2Ok = await bgmRunner.waitForRun(bgmRunner.startRun({ workflowId: wfDr2Ok.id }).run.id, 5000);
+  assert.equal(rDr2Ok.run.status, "completed", rDr2Ok.run.error);
+  const dr2Sub = submitted[submitted.length - 1];
+  assert.equal(dr2Sub.taskType, "bgm_gen");
+  assert.equal(dr2Sub.params.engine, "diffrhythm_2");
+  assert.equal(dr2Sub.params.prompt, "warm indie folk ballad");
+  assert.equal(dr2Sub.params.lyrics, "[verse]\nWalking through the autumn rain");
+  assert.equal(dr2Sub.files.refAudio, rDr2Ok.run.nodeStates.sfx_ref.outputs.audio);
+
+  // 4b. DiffRhythm 2 with only tags (no prompt, no lyrics) succeeds (P1-3 alignment with error message)
+  const wfDr2TagsOnly = workflowStore.saveWorkflow({
+    name: "DiffRhythm 2 Tags Only",
+    nodes: [
+      {
+        id: "bgm_dr2_tags",
+        type: "bgm_gen",
+        position: { x: 0, y: 0 },
+        data: {
+          config: {
+            engine: "diffrhythm_2",
+            prompt: "",
+            tags: "j-pop, anime",
+            instrumental: false,
+            lyrics: "",
+            durationSec: 20,
+          },
+        },
+      },
+    ],
+    edges: [],
+  });
+  const rDr2TagsOnly = await bgmRunner.waitForRun(bgmRunner.startRun({ workflowId: wfDr2TagsOnly.id }).run.id, 5000);
+  assert.equal(rDr2TagsOnly.run.status, "completed", rDr2TagsOnly.run.error);
+
+  // 4c. DiffRhythm 2 instrumental=true strips leftover lyrics & requires style hint
+  const wfDr2InstWithLeftoverLyrics = workflowStore.saveWorkflow({
+    name: "DiffRhythm 2 Instrumental Leftover Lyrics",
+    nodes: [
+      {
+        id: "bgm_dr2_inst_bad",
+        type: "bgm_gen",
+        position: { x: 0, y: 0 },
+        data: {
+          config: {
+            engine: "diffrhythm_2",
+            prompt: "",
+            tags: "",
+            instrumental: true,
+            lyrics: "[verse]\nShould be ignored when instrumental=true",
+          },
+        },
+      },
+    ],
+    edges: [],
+  });
+  const rDr2InstBad = await bgmRunner.waitForRun(
+    bgmRunner.startRun({ workflowId: wfDr2InstWithLeftoverLyrics.id }).run.id,
+    5000
+  );
+  assert.equal(rDr2InstBad.run.status, "failed");
+  assert.equal(rDr2InstBad.run.errorCode, "INVALID_ARGUMENT");
+
+  // 5. DiffRhythm 2 missing both lyrics and prompt throws clear Chinese INVALID_ARGUMENT before worker calls
+  const wfDr2Invalid = workflowStore.saveWorkflow({
+    name: "DiffRhythm 2 Missing Lyrics & Prompt",
+    nodes: [
+      {
+        id: "bgm_bad",
+        type: "bgm_gen",
+        position: { x: 0, y: 0 },
+        data: {
+          config: {
+            engine: "diffrhythm_2",
+            prompt: "",
+            tags: "",
+            lyrics: "",
+            instrumental: false,
+          },
+        },
+      },
+    ],
+    edges: [],
+  });
+  const healthBeforeBad = healthCalls;
+  const subBeforeBad = submitted.length;
+  const rDr2Bad = await bgmRunner.waitForRun(bgmRunner.startRun({ workflowId: wfDr2Invalid.id }).run.id, 5000);
+  assert.equal(rDr2Bad.run.status, "failed");
+  assert.equal(rDr2Bad.run.errorCode, "INVALID_ARGUMENT");
+  assert.match(rDr2Bad.run.error, /DiffRhythm 2.*歌词/);
+  assert.equal(healthCalls, healthBeforeBad, "Validation error must occur before healthCheck");
+  assert.equal(submitted.length, subBeforeBad, "Validation error must occur before submitJob");
+
+  // 6. bgm_gen oversize refAudio (>95 MiB) on non-loopback URL triggers REMOTE_PAYLOAD_TOO_LARGE before bgm healthCheck/submitJob
+  oversizedRefDownload = true;
+  store.updateSettings({ remoteWorkerUrl: "https://bgm-demo.trycloudflare.com" });
+  const wfBgmOversize = workflowStore.saveWorkflow({
+    name: "BGM Oversize RefAudio Preflight",
+    nodes: [
+      { id: "v_src", type: "video_input", position: { x: 0, y: 0 }, data: { config: { videoPath: refSfxVid, precompress: false } } },
+      { id: "sfx_big", type: "sfx_gen", position: { x: 200, y: 0 }, data: { config: { prompt: "generate huge wav ref" } } },
+      {
+        id: "bgm_big",
+        type: "bgm_gen",
+        position: { x: 420, y: 0 },
+        data: { config: { engine: "acestep_15", prompt: "orchestral score", instrumental: true } },
+      },
+    ],
+    edges: [
+      { id: "e1", source: "v_src", sourceHandle: "video", target: "sfx_big", targetHandle: "video" },
+      { id: "e2", source: "sfx_big", sourceHandle: "audio", target: "bgm_big", targetHandle: "refAudio" },
+    ],
+  });
+  const healthBeforeBig1 = healthCalls;
+  const subBeforeBig1 = submitted.length;
+  const rBig1 = await bgmRunner.waitForRun(bgmRunner.startRun({ workflowId: wfBgmOversize.id }).run.id, 5000);
+  assert.equal(rBig1.run.status, "failed");
+  assert.equal(rBig1.run.errorCode, "REMOTE_PAYLOAD_TOO_LARGE");
+  // Only sfx_big ran (1 healthCheck + 1 submitJob); bgm_big blocked BEFORE its own healthCheck/submitJob
+  assert.equal(healthCalls - healthBeforeBig1, 1);
+  assert.equal(submitted.length - subBeforeBig1, 1);
+  assert.equal(submitted[submitted.length - 1].taskType, "sfx_gen");
+
+  // Second run reuses cached sfx_big -> bgm_big fails immediately with 0 additional healthCheck/submitJob calls
+  const healthBeforeBig2 = healthCalls;
+  const subBeforeBig2 = submitted.length;
+  const rBig2 = await bgmRunner.waitForRun(bgmRunner.startRun({ workflowId: wfBgmOversize.id }).run.id, 5000);
+  assert.equal(rBig2.run.status, "failed");
+  assert.equal(rBig2.run.errorCode, "REMOTE_PAYLOAD_TOO_LARGE");
+  assert.equal(healthCalls, healthBeforeBig2);
+  assert.equal(submitted.length, subBeforeBig2);
 });

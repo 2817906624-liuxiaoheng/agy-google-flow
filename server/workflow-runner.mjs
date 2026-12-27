@@ -54,9 +54,12 @@ const MINIMAX_H3_MOTION_GUARDRAIL =
 export function getRequiredCapabilityForNode(node) {
   if (!node || typeof node !== "object") return "";
   const type = String(node.type || "");
-  const engine = node.data?.config?.engine ?? node.config?.engine;
-  if (type === "minimax_h3_video" || (type === "motion_transfer" && engine === "minimax_h3")) {
+  if (type === "minimax_h3_video") {
     return "minimax_h3";
+  }
+  if (type === "motion_transfer") {
+    const engine = node.data?.config?.engine ?? node.config?.engine ?? "minimax_h3";
+    return engine === "minimax_h3" ? "minimax_h3" : "motion_transfer";
   }
   return type;
 }
@@ -258,8 +261,61 @@ function canonicalizeConfigForFingerprint(nodeType, rawConfig, { hasWiredBgm = f
     } else {
       cfg.interpolator = cfg.interpolator === "minterpolate" ? "minterpolate" : "rife";
     }
+  } else if (nodeType === "bgm_gen") {
+    const engine = cfg.engine === "diffrhythm_2" ? "diffrhythm_2" : "acestep_15";
+    const instrumental = cfg.instrumental !== false;
+    const rawLyrics = String(cfg.lyrics || "").trim();
+    const effectiveLyrics = instrumental ? "" : rawLyrics;
+    const rawBpm = cfg.bpm;
+    const bpm =
+      rawBpm !== null && rawBpm !== undefined && rawBpm !== "" && Number.isFinite(Number(rawBpm))
+        ? Math.max(30, Math.min(300, Math.round(Number(rawBpm))))
+        : null;
+    const vocalLanguage = ["auto", "zh", "ja", "en", "ko"].includes(String(cfg.vocalLanguage || ""))
+      ? String(cfg.vocalLanguage)
+      : "auto";
+
+    if (
+      engine === "acestep_15" &&
+      effectiveLyrics === "" &&
+      bpm === null &&
+      vocalLanguage === "auto"
+    ) {
+      delete cfg.engine;
+      delete cfg.lyrics;
+      delete cfg.bpm;
+      delete cfg.vocalLanguage;
+      return cfg;
+    }
+
+    const rawDur = cfg.durationSec;
+    const durationSec =
+      rawDur !== null && rawDur !== undefined && rawDur !== "" && Number.isFinite(Number(rawDur))
+        ? Math.max(5, Math.min(210, Number(rawDur)))
+        : 15;
+
+    const canonical = {
+      engine,
+      prompt: String(cfg.prompt || "").trim(),
+      tags: String(cfg.tags || "").trim(),
+      instrumental,
+      durationSec,
+      seed: cfg.seed ?? null,
+    };
+    if (!instrumental) {
+      canonical.lyrics = effectiveLyrics;
+    }
+    if (engine !== "diffrhythm_2") {
+      canonical.bpm = bpm;
+      canonical.vocalLanguage = vocalLanguage;
+    }
+    return canonical;
   } else if (nodeType === "motion_transfer") {
-    if (cfg.engine === "minimax_h3") {
+    const mtEngine =
+      cfg.engine === "wan22_animate" || cfg.engine === "steadydancer"
+        ? cfg.engine
+        : "minimax_h3";
+    if (mtEngine === "minimax_h3") {
       const resolution = ["480p", "576p", "720p", "768p"].includes(String(cfg.resolution || ""))
         ? String(cfg.resolution)
         : "480p";
@@ -784,13 +840,20 @@ export class FlowWorkflowRunner {
   _computeNodeFingerprint(node, workflow, resolvedOutputs, resolvedFingerprints) {
     const rawIncoming = collectIncomingEdgesForNode(workflow.edges, node.id);
     let incoming = rawIncoming;
-    if (
-      node.type === "motion_transfer" &&
-      (node.data?.config?.engine === "steadydancer" ||
-        node.data?.config?.engine === "minimax_h3" ||
-        node.data?.config?.mode !== "mix")
-    ) {
-      incoming = rawIncoming.filter((edge) => edge.targetHandle !== "mask");
+    if (node.type === "motion_transfer") {
+      const mtEngine = node.data?.config?.engine || "minimax_h3";
+      if (
+        mtEngine === "steadydancer" ||
+        mtEngine === "minimax_h3" ||
+        node.data?.config?.mode !== "mix"
+      ) {
+        incoming = rawIncoming.filter((edge) => edge.targetHandle !== "mask");
+      }
+    } else if (node.type === "bgm_gen") {
+      const bgmCfg = node.data?.config || {};
+      if (bgmCfg.instrumental !== false) {
+        incoming = rawIncoming.filter((edge) => edge.targetHandle !== "lyrics");
+      }
     } else if (node.type === "minimax_h3_video") {
       const h3Mode = String(node.data?.config?.mode || "r2v");
       if (h3Mode === "i2v") {
@@ -1574,16 +1637,54 @@ export class FlowWorkflowRunner {
     };
 
     if (taskType === "bgm_gen") {
+      const engine = cfg.engine === "diffrhythm_2" ? "diffrhythm_2" : "acestep_15";
+      const instrumental = cfg.instrumental !== false;
       const { value: wiredPrompt } = getSingleInput("prompt");
       const effectivePrompt =
         typeof wiredPrompt === "string" && wiredPrompt.trim()
           ? wiredPrompt.trim()
           : String(cfg.prompt || "").trim();
+      const { value: wiredLyrics } = getSingleInput("lyrics");
+      const effectiveLyrics = instrumental
+        ? ""
+        : typeof wiredLyrics === "string" && wiredLyrics.trim()
+          ? wiredLyrics.trim()
+          : String(cfg.lyrics || "").trim();
+      const { value: wiredRefAudio } = getSingleInput("refAudio");
+      const rawRefAudio = Array.isArray(wiredRefAudio)
+        ? typeof wiredRefAudio[0] === "string"
+          ? wiredRefAudio[0].trim()
+          : ""
+        : typeof wiredRefAudio === "string"
+          ? wiredRefAudio.trim()
+          : "";
+      if (rawRefAudio) {
+        const { absPath: refAudioPath } = assertValidLocalFile(
+          rawRefAudio,
+          "参考音频",
+          SUPPORTED_AUDIO_INPUT_EXTS
+        );
+        files.refAudio = refAudioPath;
+      }
+
+      const effectiveTags = String(cfg.tags || "").trim();
+      const hasStyleHint = Boolean(effectivePrompt || effectiveTags || files.refAudio);
+      if (engine === "diffrhythm_2" && !effectiveLyrics && !hasStyleHint) {
+        throw new FlowStoreError(
+          "INVALID_ARGUMENT",
+          "DiffRhythm 2 模式需要提供有效歌词（lyrics）或风格提示（prompt / tags / refAudio）；若生成纯器乐请开启 instrumental 并填写风格提示。"
+        );
+      }
+
       params = {
+        engine,
         prompt: effectivePrompt,
         durationSec: cfg.durationSec ?? 15,
-        instrumental: cfg.instrumental !== false,
-        tags: String(cfg.tags || "").trim(),
+        instrumental,
+        tags: effectiveTags,
+        lyrics: effectiveLyrics,
+        bpm: cfg.bpm ?? null,
+        vocalLanguage: cfg.vocalLanguage || "auto",
         seed: cfg.seed ?? null,
       };
     } else if (taskType === "video_upscale") {
@@ -1641,11 +1742,11 @@ export class FlowWorkflowRunner {
       } = assertValidLocalFile(rawDriving, "参考动作视频", SUPPORTED_VIDEO_INPUT_EXTS);
 
       const engine =
-        cfg.engine === "minimax_h3"
-          ? "minimax_h3"
+        cfg.engine === "wan22_animate"
+          ? "wan22_animate"
           : cfg.engine === "steadydancer"
             ? "steadydancer"
-            : "wan22_animate";
+            : "minimax_h3";
       const isMinimaxH3 = engine === "minimax_h3";
       const effectiveMode = engine === "wan22_animate" ? cfg.mode || "move" : "move";
       let maskInfo = null;
@@ -2445,7 +2546,8 @@ export class FlowWorkflowRunner {
     let lastRemoteJobId = "";
     let cachedCount = 0;
     let startRefContinuedCount = 0;
-    const isMinimaxH3 = (mtMeta.engine || params?.engine) === "minimax_h3";
+    const resolvedEngine = mtMeta.engine || params?.engine || "minimax_h3";
+    const isMinimaxH3 = resolvedEngine === "minimax_h3";
     const targetFps = isMinimaxH3 ? 24 : 16;
     const oneFrameSec = 1 / targetFps;
     const workerSupportsStartRef =
@@ -2465,7 +2567,7 @@ export class FlowWorkflowRunner {
       const canAttemptPixelLock =
         i > 0 &&
         !seg.isSceneCutStart &&
-        (mtMeta.engine || params?.engine || "wan22_animate") === "wan22_animate" &&
+        resolvedEngine === "wan22_animate" &&
         Number(mtMeta.segmentOverlapSec) > 0 &&
         workerSupportsStartRef &&
         typeof this.lastFrameExtractor === "function" &&

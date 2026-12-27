@@ -15,6 +15,70 @@ function buildPreset(raw) {
 
 const RAW_PRESETS = [
   {
+    id: "preset_minimax_h3_r2v",
+    name: "MiniMax-H3 多视图全能参考视频 (R2V)",
+    description:
+      "上传多视角角色/场景参考图并输入脚本提示词，在 Remote GPU 上使用 MiniMax-H3 (R2V) 生成音画同步的高一致性视频。",
+    nodes: [
+      {
+        id: "refs_1",
+        type: "media",
+        position: { x: 40, y: 40 },
+        data: {
+          label: "多视图参考图",
+          config: {
+            mediaPaths: [],
+            mode: "list",
+            placeholderFilenames: ["character-front.png", "character-side.png"],
+          },
+        },
+      },
+      {
+        id: "prompt_1",
+        type: "prompt",
+        position: { x: 40, y: 360 },
+        data: {
+          label: "视频脚本提示词",
+          config: {
+            text: "<Picture 1> walks slowly through a lantern-lit Kyoto alley at twilight as soft rain falls, cinematic 24fps film look with natural ambient footsteps and gentle rain sound",
+          },
+        },
+      },
+      {
+        id: "h3vid_1",
+        type: "minimax_h3_video",
+        position: { x: 400, y: 140 },
+        data: {
+          label: "MiniMax-H3 全能参考视频",
+          config: {
+            mode: "r2v",
+            prompt: "",
+            resolution: "480p",
+            durationSec: 5,
+            stepsMode: "turbo_4",
+            latentUpscale: false,
+            precompress: true,
+            seed: null,
+          },
+        },
+      },
+      {
+        id: "out_1",
+        type: "output",
+        position: { x: 780, y: 160 },
+        data: {
+          label: "成片预览",
+          config: { label: "成片预览" },
+        },
+      },
+    ],
+    edges: [
+      { id: "e_refs_h3", source: "refs_1", sourceHandle: "images", target: "h3vid_1", targetHandle: "refImages" },
+      { id: "e_prompt_h3", source: "prompt_1", sourceHandle: "out", target: "h3vid_1", targetHandle: "prompt" },
+      { id: "e_h3_out", source: "h3vid_1", sourceHandle: "video", target: "out_1", targetHandle: "media" },
+    ],
+  },
+  {
     id: "preset_t2i_pick_i2v",
     name: "文生图 → 选图 → 图生视频",
     description:
@@ -506,9 +570,13 @@ const RAW_PRESETS = [
         data: {
           label: "动作复刻渲染",
           config: {
+            engine: "minimax_h3",
             mode: "move",
             resolution: "480p",
             steps: 6,
+            stepsMode: "turbo",
+            maxSegmentSec: 5,
+            segmentOverlapSec: 0,
             precompress: true,
             seed: null,
           },
@@ -532,10 +600,14 @@ const RAW_PRESETS = [
         data: {
           label: "AI 背景配乐",
           config: {
+            engine: "acestep_15",
             prompt: "",
             durationSec: 15,
             instrumental: true,
             tags: "j-pop, anime, dance",
+            lyrics: "",
+            bpm: null,
+            vocalLanguage: "auto",
             seed: null,
           },
         },
@@ -574,70 +646,6 @@ const RAW_PRESETS = [
       { id: "e_bgmp_bgm", source: "bgm_prompt", sourceHandle: "out", target: "bgm_1", targetHandle: "prompt" },
       { id: "e_bgm_concat", source: "bgm_1", sourceHandle: "audio", target: "concat_1", targetHandle: "bgm" },
       { id: "e_concat_out", source: "concat_1", sourceHandle: "video", target: "out_1", targetHandle: "media" },
-    ],
-  },
-  {
-    id: "preset_minimax_h3_r2v",
-    name: "MiniMax-H3 多视图全能参考视频 (R2V)",
-    description:
-      "上传多视角角色/场景参考图并输入脚本提示词，在 Remote GPU 上使用 MiniMax-H3 (R2V) 生成音画同步的高一致性视频。",
-    nodes: [
-      {
-        id: "refs_1",
-        type: "media",
-        position: { x: 40, y: 40 },
-        data: {
-          label: "多视图参考图",
-          config: {
-            mediaPaths: [],
-            mode: "list",
-            placeholderFilenames: ["character-front.png", "character-side.png"],
-          },
-        },
-      },
-      {
-        id: "prompt_1",
-        type: "prompt",
-        position: { x: 40, y: 360 },
-        data: {
-          label: "视频脚本提示词",
-          config: {
-            text: "<Picture 1> walks slowly through a lantern-lit Kyoto alley at twilight as soft rain falls, cinematic 24fps film look with natural ambient footsteps and gentle rain sound",
-          },
-        },
-      },
-      {
-        id: "h3vid_1",
-        type: "minimax_h3_video",
-        position: { x: 400, y: 140 },
-        data: {
-          label: "MiniMax-H3 全能参考视频",
-          config: {
-            mode: "r2v",
-            prompt: "",
-            resolution: "480p",
-            durationSec: 5,
-            stepsMode: "turbo_4",
-            latentUpscale: false,
-            precompress: true,
-            seed: null,
-          },
-        },
-      },
-      {
-        id: "out_1",
-        type: "output",
-        position: { x: 780, y: 160 },
-        data: {
-          label: "成片预览",
-          config: { label: "成片预览" },
-        },
-      },
-    ],
-    edges: [
-      { id: "e_refs_h3", source: "refs_1", sourceHandle: "images", target: "h3vid_1", targetHandle: "refImages" },
-      { id: "e_prompt_h3", source: "prompt_1", sourceHandle: "out", target: "h3vid_1", targetHandle: "prompt" },
-      { id: "e_h3_out", source: "h3vid_1", sourceHandle: "video", target: "out_1", targetHandle: "media" },
     ],
   },
 ];

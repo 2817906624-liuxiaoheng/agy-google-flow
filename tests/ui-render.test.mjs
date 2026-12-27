@@ -211,13 +211,13 @@ async function inspectFrameInvariants(frame) {
     const fullHtml = document.documentElement?.outerHTML || "";
 
     const badStepMatches = [
-      "第一步",
-      "第二步",
-      "第三步",
-      "Step 1",
-      "Step 2",
-      "Step 3",
-    ].filter((needle) => bodyText.includes(needle) || fullHtml.includes(needle));
+      { label: "第一步", re: /第一步/ },
+      { label: "第二步", re: /第二步/ },
+      { label: "第三步", re: /第三步/ },
+      { label: "Step 1/2/3", re: /(?<![A-Za-z0-9-])Step [123](?!(?:\.\d|\d))/ },
+    ]
+      .filter(({ re }) => re.test(bodyText) || re.test(fullHtml))
+      .map(({ label }) => label);
 
     const fileBindings = [];
     document.querySelectorAll("[src], [href]").forEach((el) => {
@@ -330,8 +330,13 @@ test("Google Flow Studio UI acceptance suite (static CSP, multi-viewport, themes
     assert.ok(!/(?:src|href)\s*=\s*["']?file:\/\//i.test(studioHtml), "built HTML must not contain file:// src/href attributes");
     assert.ok(!studioHtml.includes("192.168."), "studio.html must not contain hardcoded LAN IP");
 
-    for (const forbidden of ["第一步", "第二步", "第三步", "Step 1", "Step 2", "Step 3"]) {
-      assert.ok(!studioHtml.includes(forbidden), `studio.html must not contain '${forbidden}'`);
+    for (const { label, re } of [
+      { label: "第一步", re: /第一步/ },
+      { label: "第二步", re: /第二步/ },
+      { label: "第三步", re: /第三步/ },
+      { label: "Step 1/2/3", re: /(?<![A-Za-z0-9-])Step [123](?!(?:\.\d|\d))/ },
+    ]) {
+      assert.ok(!re.test(studioHtml), `studio.html must not contain '${label}'`);
     }
   });
 

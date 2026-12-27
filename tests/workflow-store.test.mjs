@@ -159,12 +159,12 @@ test("presets are immutable, valid DAGs without forbidden step labels, and can b
   assert.deepEqual(
     presets.map((p) => p.id),
     [
+      "preset_minimax_h3_r2v",
       "preset_t2i_pick_i2v",
       "preset_first_last_frames",
       "preset_character_multiscene",
       "preset_continuous_shot",
       "preset_mmd_motion_bgm",
-      "preset_minimax_h3_r2v",
     ]
   );
 

@@ -96,21 +96,24 @@ description: >-
    - 若遇 `AUTH_REQUIRED` / `CAPTCHA_OR_CHALLENGE`，立即暂停并请用户手动登录验证或更新 Cookie。
 
 ### 3. 节点画布工作流编排与执行
-1. **查看与切换画布**：
+1. **视频生成与动作复刻首选策略**：
+   - **默认首选 MiniMax-H3**：在工作流生视频与动作复刻任务中，一律优先选用 `minimax_h3_video` 或 `motion_transfer`（默认 `engine: "minimax_h3"`，运行于 Colab L4 / A100 / G4），具备 24fps 音画同步与多视图一致性优势。
+   - **按需回退**：仅当用户显式指定使用 Google Flow（Veo / Omni），或当前无 L4+ 算力 / 仅可用 T4 时，再回退至 `flow_generate` / `video_gen`（Flow Omni/Veo）或 `motion_transfer` 的 `wan22_animate` / `steadydancer`。
+2. **查看与切换画布**：
    - 调用 `flow_list_workflows({})` 查看 6 个内置只读预设与已有自定义工作流：
+     - `preset_minimax_h3_r2v`：**MiniMax-H3 多视图全模态视频生成（首选视频预设）**（`prompt` + `media` 多视图参考 + 可选参考视频/音色 → `minimax_h3_video` (`r2v`) → `output`）
+     - `preset_mmd_motion_bgm`：**MMD / 参考视频动作复刻 + AI 配乐**（`media` + `video_input` → `motion_transfer` [默认 `minimax_h3`] + `prompt` → `bgm_gen` → `video_concat` 混音 → `output`）
      - `preset_t2i_pick_i2v`：文生图 → 选图 → 图生视频
      - `preset_first_last_frames`：首尾帧转场视频
      - `preset_character_multiscene`：角色一致多场景套图（含 `media` + `template` 变量拼接）
      - `preset_continuous_shot`：连续镜头续拍与拼接（`video_gen` → `frame_extract(末帧)` → `video_gen` → `video_concat`）
-     - `preset_mmd_motion_bgm`：**MMD / 参考视频动作复刻 + AI 配乐**（`media` + `video_input` → `motion_transfer` + `prompt` → `bgm_gen` → `video_concat` 混音 → `output`）
-     - `preset_minimax_h3_r2v`：**MiniMax-H3 多视图全模态视频生成**（`prompt` + `media` 多视图参考 + 可选参考视频/音色 → `minimax_h3_video` (`r2v`) → `output`）
    - 需要修改预设时，调用 `flow_save_workflow({ duplicateFromId: "preset_...", name: ... })` 复制为可编辑的自定义工作流。
    - **端口体系（5 种强类型端口）**：`text`、`image`、`images`、`video`、`audio`（`#ec4899` 玫红色；其中 `images` 连入 `image` 口会自动取第 1 张降级）。
    - **全部支持节点（18 节点）**：
      - 本地 / Flow 节点：`prompt`、`template`、`media`、`video_input`（本地视频路径选择 + 本机 `ffmpeg` 预压缩至 `480p`/`720p`/`original`）、`motion_script`、`image_gen`、`video_gen`、`picker`、`frame_extract`、`video_concat`（新增可选 `bgm` (`audio`) 输入端口，支持**单视频 + BGM/音效混音**）、`output`（支持图片/视频/音频 `<audio controls>` 试听与另存）。
-     - Remote GPU 节点：`bgm_gen`（ACE-Step 1.5）、`video_upscale`（Real-ESRGAN 通用/动漫超分 + GPU RIFE 4.9 流式切镜防重影补帧）、`motion_transfer`（Wan 2.2 Animate-14B / SteadyDancer-14B / **MiniMax-H3** 三引擎，支持多视角 `auxCharacter`、自动切镜 + 低运动谷点避转身智能分段、跨段 `start_ref_image` 像素级锁帧续拍、MiniMax-H3 姿态 ControlNet 锁与 3D 潜空间 1.5× 重绘、16fps/24fps 拼接 + 无损原声回贴、T4 仅支持 Wan 2.2 轻量回退）、`minimax_h3_video`（**MiniMax-H3 Ref2VA / FL2VA 24fps 音画视频生成**，支持 `r2v`/`i2v`/`flf2v`、`480p`/`576p`/`768p`、`5/8/10/15s`、`turbo_4`/`turbo_8`/`native_20`、3D 潜空间 1.5× 重绘，输出主 `video` + 独立 `audio`，能力标识 `minimax_h3`）、`sfx_gen`（MMAudio 纯音轨输出）、`tts_lipsync`（CosyVoice/Kokoro + LatentSync）、`video_matting`（YOLOv10m + SAM2 + MatAnyone，输出主视频 + 可选 `mask` 端口）。
+     - Remote GPU 节点：`minimax_h3_video`（**首选视频节点：MiniMax-H3 Ref2VA / FL2VA 24fps 音画视频生成**，支持 `r2v`/`i2v`/`flf2v`、`480p`/`576p`/`768p`、`5/8/10/15s`、`turbo_4`/`turbo_8`/`native_20`、3D 潜空间 1.5× 重绘，输出主 `video` + 独立 `audio`，能力标识 `minimax_h3`）、`motion_transfer`（**默认 `minimax_h3`**，支持 `minimax_h3` / `wan22_animate` / `steadydancer` 三引擎，多视角 `auxCharacter`、自动切镜 + 低运动谷点避转身智能分段、跨段 `start_ref_image` 像素级锁帧续拍、MiniMax-H3 姿态 ControlNet 锁与 3D 潜空间 1.5× 重绘、24fps/16fps 拼接 + 无损原声回贴；T4 仅支持 Wan 2.2 轻量回退）、`bgm_gen`（**双引擎 AI 配乐**：默认 **ACE-Step 1.5** 支持纯音乐/人声、BPM 30–300、多语种歌词与风格参考音频；可选 **DiffRhythm 2** 擅长 10s 极速带 `[verse]`/`[chorus]` 歌词人声歌曲；提供 `prompt` / `lyrics` / `refAudio` 输入端口与 5–210s 时长调节）、`video_upscale`（Real-ESRGAN 通用/动漫超分 + GPU RIFE 4.9 流式切镜防重影补帧）、`sfx_gen`（MMAudio 纯音轨输出）、`tts_lipsync`（CosyVoice/Kokoro + LatentSync）、`video_matting`（YOLOv10m + SAM2 + MatAnyone，输出主视频 + 可选 `mask` 端口）。
    - 调用 `open_studio({ view: "workflow", workflowId })` 可在侧边栏工作台直接打开并聚焦对应画布。
-2. **执行、选图卡点（`picker`）与跨运行断点续跑**：
+3. **执行、选图卡点（`picker`）与跨运行断点续跑**：
    - 调用 `flow_run_workflow({ workflowId, granularity?, startNodeId?, wait: true })` 启动执行。
    - 若遇到开启「暂停等待选择」的 `picker` 节点，`flow_run_workflow` 会立即唤醒并返回 `{ ok: true, waitingForInput: true, waitingNodeId, candidates, run }`。将候选图路径/编号展示给用户确认后，调用 `flow_resume_workflow_run({ runId: run.id, selectedIndices: [...] })`（或传 `selectedPaths`）继续执行下游节点。
    - **按需拉起 Colab GPU（`waiting_worker` 卡点）**：当工作流先跑完所有 Google Flow 节点、首次进入远程 GPU 节点而 Worker 未配置或已超时回收时，引擎自动暂停并返回 `{ ok: true, waitingForWorker: true, waitingNodeId, requiredCapabilities, colabNotebookUrl, reasonCode, run }`（绝不提前空烧 Colab CU）。此时 Agent 应通过插件集成的 `colab-mcp`（`open_colab_browser_connection`）打开 `colabNotebookUrl`，将 Cell 1 改为 `PROFILE = "Custom"` 并**仅勾选 `requiredCapabilities` 对应开关**，执行 Cell 1–4 获取 URL/Token 后，调用 `flow_configure_remote_worker({ url, token, releaseAfterRun: true })` 与 `flow_resume_workflow_run({ runId: run.id, wait: true })` 无缝续跑；完成后自动触发 `/v1/shutdown` 释放 GPU。
@@ -121,7 +124,7 @@ description: >-
 
 ### 4. Remote GPU Worker（Colab G4 / A100 / L4 / T4）部署与算力/积分熔断
 1. **Colab Notebook 启动流程（`colab/google_flow_worker*.ipynb`）**：
-   - 仓库提供 4 档 GPU 元数据预设笔记本（`google_flow_worker_g4.ipynb`、`google_flow_worker_a100.ipynb`、`google_flow_worker.ipynb` [L4]、`google_flow_worker_t4.ipynb`）。在 **Cell 1** 选择 Profile（`Phase1_BGM_Upscale`、`Phase2_MotionTransfer`、`Phase3_Audio_Matting` 或 `Custom`），保持 `USE_GOOGLE_DRIVE_CACHE = True` 与双定时器参数（默认 `IDLE_TIMEOUT_MINUTES = 15`、`MAX_SESSION_MINUTES = 180`），并按需选择 `TUNNEL_PROVIDER`（`cloudflared` 零配置快启或 `ngrok` v3）。
+   - 仓库提供 4 档 GPU 元数据预设笔记本（`google_flow_worker_g4.ipynb`、`google_flow_worker_a100.ipynb`、`google_flow_worker.ipynb` [L4]、`google_flow_worker_t4.ipynb`）。在 **Cell 1** 选择 Profile（`Phase1_BGM_Upscale`、`Phase2_MotionTransfer`、`Phase3_Audio_Matting`、`Phase4_MiniMaxH3` 或 `Custom`），保持 `USE_GOOGLE_DRIVE_CACHE = True` 与双定时器参数（默认 `IDLE_TIMEOUT_MINUTES = 15`、`MAX_SESSION_MINUTES = 180`），并按需选择 `TUNNEL_PROVIDER`（`cloudflared` 零配置快启或 `ngrok` v3）。
    - **Cell 2** 自动挂载 Google Drive 缓存增量 Python 环境（`EnvCache`，同构 GPU 约 45 秒恢复跳过重装）与轻量权重、将重型 HuggingFace 模型锁定在本地 NVMe 避免 FUSE mmap 损坏、启用 `minimax_h3` 能力时自动隔离部署在独立 `ComfyUI_H3` 目录避免与 Wan 2.2 `ComfyUI` 依赖冲突、自动探测 GPU 算力（G4 `sm_120` 跳过 Triton SageAttention 走原生 CUDA SDPA；A100 `sm_80` / L4 `sm_89` 启用无头 ComfyUI + Kijai WanVideoWrapper / MiniMax-H3；T4 `sm_75` / `< 20 GB` 对 Wan 2.2 切换轻量回退、对 `minimax_h3` 严格 Fail-Fast 拒绝）、并注入动漫手部阈值动态补丁。
    - **Cell 3–4** 启动 FastAPI 服务（256-bit 随机 Bearer Token + 常量时间比对 + 1 MiB 流式上传 + HTTP Range 下载 + `workerFeatures` 能力上报 + 双定时器 `unassign()` 看门狗）并输出临时 Worker URL 与 Bearer Token。
    - 将 URL 与 Token 填入侧边栏「设置 → 远程 GPU Worker」，调用 `flow_check_remote_worker` 核验连通性、GPU 型号与 `capabilities`。任务结束后如不再继续使用，可调用 `flow_shutdown_remote_worker`（或开启「运行后自动释放 GPU」）主动释放 Colab 运行时。

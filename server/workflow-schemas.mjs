@@ -361,17 +361,25 @@ export const VideoInputConfigSchema = z
 
 export const BgmGenConfigSchema = z
   .object({
+    engine: z.enum(["acestep_15", "diffrhythm_2"]).default("acestep_15"),
     prompt: z.string().default(""),
-    durationSec: z.number().min(5).max(180).default(15),
+    durationSec: z.number().min(5).max(210).default(15),
     instrumental: z.boolean().default(true),
     tags: z.string().default(""),
+    lyrics: z.string().max(8000).default(""),
+    bpm: z.number().int().min(30).max(300).nullable().default(null),
+    vocalLanguage: z.enum(["auto", "zh", "ja", "en", "ko"]).default("auto"),
     seed: z.number().int().nullable().default(null),
   })
   .default({
+    engine: "acestep_15",
     prompt: "",
     durationSec: 15,
     instrumental: true,
     tags: "",
+    lyrics: "",
+    bpm: null,
+    vocalLanguage: "auto",
     seed: null,
   });
 
@@ -392,7 +400,7 @@ export const VideoUpscaleConfigSchema = z
   });
 
 const MOTION_TRANSFER_DEFAULTS = Object.freeze({
-  engine: "wan22_animate",
+  engine: "minimax_h3",
   prompt: "",
   mode: "move",
   resolution: "480p",
@@ -410,8 +418,8 @@ const MOTION_TRANSFER_DEFAULTS = Object.freeze({
   maskExpandPx: 16,
   useRelightLora: false,
   autoSplit: true,
-  maxSegmentSec: 12,
-  segmentOverlapSec: 0.5,
+  maxSegmentSec: 5,
+  segmentOverlapSec: 0,
   sceneThreshold: 0.35,
   preserveAudio: true,
   precompress: true,
@@ -420,18 +428,26 @@ const MOTION_TRANSFER_DEFAULTS = Object.freeze({
 
 export const MotionTransferConfigSchema = z.preprocess(
   (val) => {
-    if (val && typeof val === "object" && !Array.isArray(val) && val.engine === "minimax_h3") {
+    if (val && typeof val === "object" && !Array.isArray(val)) {
+      const effEngine = val.engine ? val.engine : "minimax_h3";
+      if (effEngine === "minimax_h3") {
+        return {
+          ...val,
+          ...(val.maxSegmentSec === undefined ? { maxSegmentSec: 5 } : {}),
+          ...(val.segmentOverlapSec === undefined ? { segmentOverlapSec: 0 } : {}),
+        };
+      }
       return {
         ...val,
-        ...(val.maxSegmentSec === undefined ? { maxSegmentSec: 5 } : {}),
-        ...(val.segmentOverlapSec === undefined ? { segmentOverlapSec: 0 } : {}),
+        ...(val.maxSegmentSec === undefined ? { maxSegmentSec: 12 } : {}),
+        ...(val.segmentOverlapSec === undefined ? { segmentOverlapSec: 0.5 } : {}),
       };
     }
     return val;
   },
   z
     .object({
-      engine: z.enum(["wan22_animate", "steadydancer", "minimax_h3"]).default("wan22_animate"),
+      engine: z.enum(["wan22_animate", "steadydancer", "minimax_h3"]).default("minimax_h3"),
       prompt: z.string().default(""),
       mode: z.enum(["move", "mix"]).default("move"),
       resolution: z.enum(["480p", "576p", "720p", "768p"]).default("480p"),
@@ -449,8 +465,8 @@ export const MotionTransferConfigSchema = z.preprocess(
       maskExpandPx: z.number().int().min(0).max(64).default(16),
       useRelightLora: z.boolean().default(false),
       autoSplit: z.boolean().default(true),
-      maxSegmentSec: z.number().min(4).max(15).default(12),
-      segmentOverlapSec: z.number().min(0).max(1.5).default(0.5),
+      maxSegmentSec: z.number().min(4).max(15).default(5),
+      segmentOverlapSec: z.number().min(0).max(1.5).default(0),
       sceneThreshold: z.number().min(0.1).max(0.8).default(0.35),
       preserveAudio: z.boolean().default(true),
       precompress: z.boolean().default(true),
@@ -701,7 +717,11 @@ const STATIC_PORT_SPECS = Object.freeze({
     outputs: [{ id: "video", type: "video" }],
   },
   bgm_gen: {
-    inputs: [{ id: "prompt", type: "text", accepts: ["text"], multiple: false }],
+    inputs: [
+      { id: "prompt", type: "text", accepts: ["text"], multiple: false },
+      { id: "lyrics", type: "text", accepts: ["text"], multiple: false },
+      { id: "refAudio", type: "audio", accepts: ["audio"], multiple: false },
+    ],
     outputs: [{ id: "audio", type: "audio" }],
   },
   video_upscale: {

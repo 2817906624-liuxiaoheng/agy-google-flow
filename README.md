@@ -2,7 +2,7 @@
   <img src="./assets/logo.svg" alt="Google Flow Studio" width="84" height="84" />
   <h1>Google Flow Studio for Antigravity</h1>
   <p>
-    Drive <a href="https://flow.google.com">Google Flow</a> and an on-demand <strong>Colab Remote GPU Worker</strong> directly inside Antigravity — featuring an 18-node creative Workflow Canvas with bidirectional AI sync, Nano Banana &amp; Omni/Veo generation, MiniMax-H3 (Ref2VA/FL2VA) audio-video synthesis &amp; motion transfer, Wan 2.2 Animate / SteadyDancer motion transfer, Real-ESRGAN + GPU RIFE 4.9 upscaling, ACE-Step BGM, MMAudio SFX, TTS lip-sync, and SAM2 video matting.
+    Drive <a href="https://flow.google.com">Google Flow</a> and an on-demand <strong>Colab Remote GPU Worker</strong> directly inside Antigravity — featuring an 18-node creative Workflow Canvas with bidirectional AI sync, <strong>MiniMax-H3 (Ref2VA/FL2VA)</strong> as the preferred default video &amp; motion transfer engine, Nano Banana &amp; Omni/Veo generation, Wan 2.2 Animate / SteadyDancer fallback, Real-ESRGAN + GPU RIFE 4.9 upscaling, dual-engine <strong>ACE-Step 1.5 + DiffRhythm 2</strong> BGM, MMAudio SFX, TTS lip-sync, and SAM2 video matting.
   </p>
   <p>
     <strong>English</strong> · <a href="./README.zh-CN.md">简体中文</a>
@@ -57,10 +57,11 @@
 
 ## What's New in v1.3.0
 
-### MiniMax-H3 (Ref2VA / FL2VA) Full-Modality Video & Motion Transfer
-- **18 Typed Nodes · 5 Color-Coded Ports · 6 Built-In Presets** — Added the standalone **`MiniMax-H3 Video` (`minimax_h3_video`)** node, a 3rd **`MiniMax-H3`** engine in `motion_transfer`, and the **`preset_minimax_h3_r2v`** built-in preset:
-  - **`MiniMax-H3 Video` (`minimax_h3_video`)** — Full-modality 24fps audio-video synthesis supporting 3 modes: **`Ref2VA` (`r2v`)** (multi-view `refImages` + `refVideo` + `refAudio`), **`I2V` (`i2v`)** (`startFrame`), and **`FLF2V` (`flf2v`)** (`startFrame` + `endFrame`). Outputs synchronized `video` plus a separate `audio` track; supports `480p (864×480)` / `576p (1024×576)` / `768p (1344×768)`, `5s (124f)` / `8s (192f)` / `10s (243f)` / `15s (362f)` durations, `Turbo 4` / `Turbo 8` (I2V/FLF2V) / `Native 20` step modes, and optional **3D Latent 1.5× Upscale**.
-  - **`Motion Transfer` (`motion_transfer`) MiniMax-H3 Engine** — Adds `minimax_h3` alongside `wan22_animate` and `steadydancer`, enabling 24fps Ref2VA motion transfer with multi-view `auxCharacter` references (`multiple: true`), `Turbo 4-step` / `Refine 20-step` modes, optional **Pose ControlNet hard alignment lock** (`useControlNet` + `controlNetStrength`), **3D Latent 1.5× Upscale**, and 5s (124f) single-window auto-splitting.
+### MiniMax-H3 Default Video & Motion Transfer + Dual-Engine BGM (ACE-Step 1.5 & DiffRhythm 2)
+- **18 Typed Nodes · 5 Color-Coded Ports · 6 Built-In Presets** — Makes **MiniMax-H3** the preferred default engine for video generation (`minimax_h3_video` placed first in the node palette, `preset_minimax_h3_r2v` featured first in presets) and motion transfer (`motion_transfer` defaults to `engine: "minimax_h3"`), while upgrading `bgm_gen` to a dual-engine music generator:
+  - **`MiniMax-H3 Video` (`minimax_h3_video`, Preferred Video Node)** — Full-modality 24fps audio-video synthesis supporting 3 modes: **`Ref2VA` (`r2v`)** (multi-view `refImages` + `refVideo` + `refAudio`), **`I2V` (`i2v`)** (`startFrame`), and **`FLF2V` (`flf2v`)** (`startFrame` + `endFrame`). Outputs synchronized `video` plus a separate `audio` track; supports `480p (864×480)` / `576p (1024×576)` / `768p (1344×768)`, `5s (124f)` / `8s (192f)` / `10s (243f)` / `15s (362f)` durations, `Turbo 4` / `Turbo 8` (I2V/FLF2V) / `Native 20` step modes, and optional **3D Latent 1.5× Upscale**.
+  - **`Motion Transfer` (`motion_transfer`, Default `minimax_h3`)** — Defaults to **`MiniMax-H3`** (with `wan22_animate` and `steadydancer` available for T4 or explicit fallback), enabling 24fps Ref2VA motion transfer with multi-view `auxCharacter` references (`multiple: true`), `Turbo 4-step` / `Refine 20-step` modes, optional **Pose ControlNet hard alignment lock** (`useControlNet` + `controlNetStrength`), **3D Latent 1.5× Upscale**, and 5s (124f) single-window auto-splitting.
+  - **Dual-Engine `BGM Gen` (`bgm_gen`)** — Supports **ACE-Step 1.5 (Default)** for versatile instrumental/vocal music (with BPM 30–300, multi-language vocal selection `auto/zh/ja/en/ko`, lyrics & style `refAudio` ports, 5–210s duration) and **DiffRhythm 2 (Optional)** for ultra-fast ~10s vocal song generation with `[verse]`/`[chorus]` lyrics.
   - **`ComfyUI_H3` Dual-Directory Isolation** — Installs and runs MiniMax-H3 in a dedicated `ComfyUI_H3` directory isolated from the Wan 2.2 / SteadyDancer `ComfyUI` runtime, avoiding PyTorch/custom-node dependency conflicts while sharing Drive `EnvCache`.
   - **L4 (24GB) Verified Benchmark** — Validated end-to-end on Colab **L4 (24GB)** at `480p (864×480)` 24fps 5s (124f) single-window Turbo 4-step with FP8 offload (and supports `576p` / `768p` + 3D Latent 1.5× Upscale; A100 40GB / G4 96GB recommended for faster 768p & 20-step Refine runs).
   - **T4 Hardware Fail-Fast (`GPU_VRAM_OR_RAM_INSUFFICIENT`)** — Automatically detects `< 20 GB` VRAM workers (such as T4 16GB) in both the Studio UI and backend preflight, blocking MiniMax-H3 jobs immediately before consuming Colab Compute Units.
@@ -74,7 +75,7 @@
   - **`Motion Transfer` (`motion_transfer`)** — Headless ComfyUI + Kijai **Wan 2.2 Animate-14B FP8 Scaled / LightX2V** and pluggable **SteadyDancer-14B (I2V)** engines; 2-stage ONNX CUDA pose gate + One-Euro smoothing; anime-optimized 1px hand skeleton, dynamic `0.35` hand confidence patch, `face_padding=0` + tunable `faceStrength`, and 3-tier step presets (`6-step Fast` / `10-step Refine CFG 1.5` / `16-step Native`); supports `move` / `mix` (pixel mask + Relight LoRA) and `auxCharacter` auxiliary angle reference; automatic T4 (16GB) ONNX OpenPose + AnimateDiff + IP-Adapter fallback.
   - **Long-Video Seam-Free Auto-Splitting** — Built-in scene-cut detection + **low-motion valley cut placement** (avoids cutting mid-spin or mid-pan), **cross-segment `start_ref_image` pixel-locked continuation** (with chained cache invalidation and exact `targetOutFrames` 16fps frame sync), lossless 16fps concatenation, lossless original audio re-muxing, and per-segment disk cache resume across sessions.
   - **`Video Upscale` (`video_upscale`)** — Tiled Real-ESRGAN (`general` + anime-dedicated `realesr-animevideov3` / `RealESRGAN_x4plus_anime_6B`, 2x/4x) + streaming **GPU RIFE 4.9** scene-cut-aware frame interpolation (`24 / 30 / 60 FPS`).
-  - **`BGM Gen` (`bgm_gen`)** — Full-track instrumental/vocal BGM generation via **ACE-Step 1.5**.
+  - **`BGM Gen` (`bgm_gen`)** — Dual-engine music & BGM generation via **ACE-Step 1.5 (Default)** (instrumental/vocal, BPM, multi-language lyrics, style ref audio) and **DiffRhythm 2** (ultra-fast ~10s vocal songs with lyrics).
   - **`SFX Gen` (`sfx_gen`)** — Video-synchronized sound effects via **MMAudio**.
   - **`TTS & Lip-Sync` (`tts_lipsync`)** — **CosyVoice / Kokoro** speech synthesis + **LatentSync** lip synchronization.
   - **`Video Matting` (`video_matting`)** — **YOLOv10m + SAM2 + MatAnyone** pixel-level portrait matting outputting both foreground video and reusable `mask` stream (wires directly into `motion_transfer` `mix` mode).
@@ -114,10 +115,10 @@
 ### Colab Remote GPU Worker Engines
 | Node | Engine / Model | Recommended GPU | T4 (16GB) Support |
 | :--- | :--- | :--- | :--- |
-| `minimax_h3_video` | MiniMax-H3 (Ref2VA / FL2VA, 24fps Audio-Video + 3D Latent 1.5×) | G4 / A100 / L4 (`>= 24GB`) | Unsupported — Fail-Fast (`GPU_VRAM_OR_RAM_INSUFFICIENT`) |
-| `motion_transfer` | Wan 2.2 Animate-14B (FP8 Scaled / LightX2V) · SteadyDancer-14B · MiniMax-H3 (Ref2VA) | G4 / A100 / L4 (`>= 24GB`) | Wan 2.2 auto ONNX OpenPose fallback; MiniMax-H3 Fail-Fast |
+| `minimax_h3_video` | **MiniMax-H3 (Preferred Video)** — Ref2VA / FL2VA, 24fps Audio-Video + 3D Latent 1.5× | G4 / A100 / L4 (`>= 24GB`) | Unsupported — Fail-Fast (`GPU_VRAM_OR_RAM_INSUFFICIENT`) |
+| `motion_transfer` | **MiniMax-H3 (Default)** · Wan 2.2 Animate-14B (FP8 Scaled / LightX2V) · SteadyDancer-14B | G4 / A100 / L4 (`>= 24GB`) | Wan 2.2 auto ONNX OpenPose fallback; MiniMax-H3 Fail-Fast |
 | `video_upscale` | Real-ESRGAN (General / Anime v3 / Anime 6B) + GPU RIFE 4.9 | T4 / L4 / A100 / G4 | Smooth |
-| `bgm_gen` | ACE-Step 1.5 | T4 / L4 / A100 / G4 | Smooth |
+| `bgm_gen` | **ACE-Step 1.5 (Default)** · **DiffRhythm 2** (Fast vocal songs with lyrics) | T4 / L4 / A100 / G4 | Smooth |
 | `sfx_gen` | MMAudio | T4 / L4 / A100 / G4 | Smooth |
 | `tts_lipsync` | CosyVoice / Kokoro + LatentSync | T4 / L4 / A100 / G4 | Smooth |
 | `video_matting` | YOLOv10m + SAM2 + MatAnyone | T4 / L4 / A100 / G4 | Smooth |

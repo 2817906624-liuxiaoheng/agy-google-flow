@@ -95,6 +95,12 @@ test("colab/google_flow_worker.ipynb implements all 7 taskTypes (v1.3.0), profil
     phase2LineMatch[0].includes("motion_transfer") && phase2LineMatch[0].includes("bgm_gen"),
     "Phase2_MotionTransfer must enable both motion_transfer and bgm_gen"
   );
+  const phase4LineMatch = codeText.match(/"Phase4_MiniMaxH3"\s*:\s*\[[^\]]+\]/);
+  assert.ok(phase4LineMatch, "Phase4_MiniMaxH3 mapping block missing");
+  assert.ok(
+    phase4LineMatch[0].includes("minimax_h3") && phase4LineMatch[0].includes("bgm_gen"),
+    "Phase4_MiniMaxH3 must enable both minimax_h3 and bgm_gen"
+  );
   assert.ok(
     codeText.includes('"ftfy"'),
     "motion_transfer dependencies must include ftfy for WanPipeline text preprocessing"
@@ -265,7 +271,7 @@ test("colab/google_flow_worker.ipynb implements all 7 taskTypes (v1.3.0), profil
   );
 });
 
-test("motion_transfer default steps=6 is consistent across schema, presets, runner, and UI", () => {
+test("motion_transfer default steps=6 and minimax_h3 defaults are consistent across schema, presets, runner, and UI", () => {
   const root = path.resolve(__dirname, "..");
   const schemaSrc = fs.readFileSync(path.join(root, "server/workflow-schemas.mjs"), "utf8");
   const presetSrc = fs.readFileSync(path.join(root, "server/workflow-presets.mjs"), "utf8");
@@ -273,14 +279,14 @@ test("motion_transfer default steps=6 is consistent across schema, presets, runn
   const utilsSrc = fs.readFileSync(path.join(root, "ui/src/lib/workflow-utils.ts"), "utf8");
   const nodeUiSrc = fs.readFileSync(path.join(root, "ui/src/components/workflow/nodes/MotionTransferNode.tsx"), "utf8");
 
-  assert.match(schemaSrc, /MotionTransferConfigSchema[\s\S]{0,800}steps:[\s\S]{0,120}\.default\(6\)/);
-  assert.match(presetSrc, /type:\s*"motion_transfer"[\s\S]{0,300}steps:\s*6/);
+  assert.match(schemaSrc, /MotionTransferConfigSchema[\s\S]{0,1200}steps:[\s\S]{0,120}\.default\(6\)/);
+  assert.match(presetSrc, /id:\s*"preset_mmd_motion_bgm"[\s\S]{0,2200}type:\s*"motion_transfer"[\s\S]{0,400}engine:\s*"minimax_h3"[\s\S]{0,300}steps:\s*6/);
   assert.match(runnerSrc, /steps:\s*cfg\.steps\s*\?\?\s*6/);
-  assert.match(utilsSrc, /case "motion_transfer":[\s\S]{0,200}steps:\s*6/);
+  assert.match(utilsSrc, /case "motion_transfer":[\s\S]{0,300}engine:\s*"minimax_h3"[\s\S]{0,300}steps:\s*6/);
   assert.match(nodeUiSrc, /cfg\.steps\s*\?\?\s*6/);
 });
 
-test("motion_transfer supports pluggable engines (wan22_animate + steadydancer + minimax_h3) across schema, runner, UI, and Colab notebook", () => {
+test("motion_transfer supports pluggable engines (minimax_h3 default + wan22_animate + steadydancer) across schema, runner, UI, and Colab notebook", () => {
   const root = path.resolve(__dirname, "..");
   const schemaSrc = fs.readFileSync(path.join(root, "server/workflow-schemas.mjs"), "utf8");
   const runnerSrc = fs.readFileSync(path.join(root, "server/workflow-runner.mjs"), "utf8");
@@ -293,7 +299,7 @@ test("motion_transfer supports pluggable engines (wan22_animate + steadydancer +
 
   assert.match(
     schemaSrc,
-    /engine:\s*z\.enum\(\["wan22_animate",\s*"steadydancer",\s*"minimax_h3"\]\)\.default\("wan22_animate"\)/
+    /engine:\s*z\.enum\(\["wan22_animate",\s*"steadydancer",\s*"minimax_h3"\]\)\.default\("minimax_h3"\)/
   );
   assert.match(schemaSrc, /poseStrengthSpatial:/);
   assert.match(schemaSrc, /poseStrengthTemporal:/);
@@ -667,6 +673,8 @@ raw_lines = [
 ]
 res = filt(raw_lines)
 assert res == ["torchsde", "torchao>=0.15.0", "comfy-aimdo>=0.1.0", "av>=17.1.0", "einops>=0.8.0"], f"Unexpected filtered reqs: {res}"
+res_bgm = filt(["transformers>=4.50.0", "transformers", "torchsde", "torch>=2.5.0"], preserve_bgm_transformers=True)
+assert res_bgm == ["transformers>=4.51.0,<4.58.0", "torchsde"], f"Unexpected bgm-safe filtered reqs: {res_bgm}"
 
 # check_minimax_h3_hardware in cell 2
 chk = ns["check_minimax_h3_hardware"]
@@ -1170,4 +1178,570 @@ print("CELL3_H3_OK")
 
   assert.equal(runPy(cell2PyTest, cell2Src), "CELL2_H3_OK");
   assert.equal(runPy(cell3PyTest, cell3Src), "CELL3_H3_OK");
+});
+
+test("bgm_gen dual-engine (ACE-Step 1.5 + DiffRhythm 2) Cell 2/3 invariants, _DR2_INFER_RUNNER_SCRIPT AST check, motion_transfer default minimax_h3, and AST-extracted Python pure helper behavior", () => {
+  const { nb } = loadNotebook();
+  const cell2 = nb.cells.find((c) => c.id === "cell-2-setup");
+  const cell3 = nb.cells.find((c) => c.id === "cell-3-worker-app");
+  assert.ok(cell2, "cell-2-setup missing");
+  assert.ok(cell3, "cell-3-worker-app missing");
+  const cell2Src = getCellSource(cell2);
+  const cell3Src = getCellSource(cell3);
+
+  // Cell 2: ACE-Step-1.5 installed with --no-deps --ignore-requires-python, pinned commit, diskcache & EnvCache checks
+  assert.ok(
+    cell2Src.includes("ACE-Step-1.5") &&
+      cell2Src.includes("ACESTEP15_COMMIT") &&
+      cell2Src.includes('"--no-deps"') &&
+      cell2Src.includes('"--ignore-requires-python"') &&
+      cell2Src.includes('"diskcache"') &&
+      cell2Src.includes('"vector_quantize_pytorch"') &&
+      cell2Src.includes('"numba"') &&
+      cell2Src.includes("def ensure_acestep15_repo("),
+    "Cell 2 must install pinned ACE-Step-1.5 with --no-deps --ignore-requires-python, diskcache, and full EnvCache checks"
+  );
+
+  // Cell 3: DiffRhythm 2 isolated venv + transformers==4.47.1 + inflect/PyYAML/onnx/--no-upgrade + self-check + espeak guard + process group timeout
+  assert.ok(
+    cell3Src.includes("dr2_venv") &&
+      cell3Src.includes("DIFFRHYTHM2_COMMIT") &&
+      cell3Src.includes('"transformers==4.47.1"') &&
+      cell3Src.includes('"inflect"') &&
+      cell3Src.includes('"PyYAML"') &&
+      cell3Src.includes('"onnx"') &&
+      cell3Src.includes('"--no-upgrade"') &&
+      cell3Src.includes("import torch, transformers, muq, inflect, phonemizer, yaml") &&
+      cell3Src.includes("PHONEMIZER_ESPEAK_LIBRARY") &&
+      cell3Src.includes("dr2_inf.lrc_tokenizer = lrc_tokenizer") &&
+      cell3Src.includes('mulan.to("cpu")') &&
+      cell3Src.includes("start_new_session") &&
+      cell3Src.includes("killpg") &&
+      cell3Src.includes("timeout_sec"),
+    "Cell 3 must isolate DiffRhythm 2 with full deps, --no-upgrade, CUDA/import self-check, lrc_tokenizer binding, mulan CPU offload, and killpg timeout"
+  );
+
+  // Cell 3: handle_motion_transfer defaults engine to minimax_h3
+  assert.match(
+    cell3Src,
+    /def handle_motion_transfer\([\s\S]{0,300}params\.get\("engine"\)\s*or\s*"minimax_h3"/,
+    "Cell 3 handle_motion_transfer must default engine to minimax_h3"
+  );
+
+  // AST-extracted real Python subprocess behavior tests for ACE-Step 1.5, DiffRhythm 2, and _DR2_INFER_RUNNER_SCRIPT syntax
+  const bgmPyTest = `
+import ast, sys
+from typing import Any
+
+src = sys.stdin.read()
+tree = ast.parse(src)
+wanted_fns = {
+    "select_acestep15_runtime_config",
+    "build_acestep15_generation_kwargs",
+    "format_diffrhythm2_lyrics",
+}
+ns = {"Any": Any}
+runner_script_val = None
+for node in tree.body:
+    if isinstance(node, ast.FunctionDef) and node.name in wanted_fns:
+        mod = ast.Module(body=[node], type_ignores=[])
+        exec(compile(mod, "<cell3_bgm>", "exec"), ns)
+    elif isinstance(node, ast.Assign):
+        for tgt in node.targets:
+            if isinstance(tgt, ast.Name) and tgt.id == "_DR2_INFER_RUNNER_SCRIPT":
+                runner_script_val = ast.literal_eval(node.value)
+
+assert wanted_fns.issubset(ns.keys()), f"Missing BGM helpers: {wanted_fns - set(ns.keys())}"
+assert isinstance(runner_script_val, str) and len(runner_script_val) > 100, "_DR2_INFER_RUNNER_SCRIPT missing"
+# Verify embedded DiffRhythm 2 runner script is valid Python syntax
+ast.parse(runner_script_val, filename="_dr2_infer_runner.py")
+assert "dr2_inf.lrc_tokenizer = lrc_tokenizer" in runner_script_val
+assert 'mulan.to("cpu")' in runner_script_val
+
+# 1. select_acestep15_runtime_config
+sel_rt = ns["select_acestep15_runtime_config"]
+t4_rt = sel_rt({"vramTotalGb": 15, "ccMajor": 7, "isT4": True})
+assert t4_rt["lm_model_path"] == "acestep-5Hz-lm-0.6B"
+assert t4_rt["lm_repo_id"] == "ACE-Step/acestep-5Hz-lm-0.6B"
+assert t4_rt["lm_dtype"] == "float16"
+assert t4_rt["lm_backend"] == "pt"
+assert t4_rt["offload_to_cpu"] is True
+
+for high_gpu in [
+    {"vramTotalGb": 24, "ccMajor": 8, "isT4": False, "isL4": True},
+    {"vramTotalGb": 40, "ccMajor": 8, "isT4": False, "isA100": True},
+]:
+    rt = sel_rt(high_gpu)
+    assert rt["lm_model_path"] == "acestep-5Hz-lm-1.7B", f"Unexpected LM for {high_gpu}: {rt}"
+    assert rt["lm_repo_id"] is None
+    assert rt["lm_dtype"] == "bfloat16"
+    assert rt["lm_backend"] == "pt"
+    assert rt["offload_to_cpu"] is False
+
+# 2. build_acestep15_generation_kwargs
+build_kw = ns["build_acestep15_generation_kwargs"]
+kw_inst = build_kw({"prompt": "epic strings", "tags": "cinematic", "instrumental": True, "lyrics": "should be ignored"})
+assert kw_inst["lyrics"] == "[Instrumental]"
+assert kw_inst["caption"] == "epic strings, cinematic"
+assert kw_inst["vocal_language"] == "unknown"
+assert kw_inst["bpm"] is None
+assert kw_inst["duration"] == 15.0
+assert kw_inst["use_random_seed"] is True
+
+kw_vocal = build_kw({
+    "prompt": "city pop",
+    "instrumental": False,
+    "lyrics": "[verse]\\nNeon night",
+    "vocalLanguage": "auto",
+    "bpm": 128,
+    "durationSec": 210,
+    "seed": 42,
+})
+assert kw_vocal["lyrics"] == "[verse]\\nNeon night"
+assert kw_vocal["vocal_language"] == "unknown"
+assert kw_vocal["bpm"] == 128
+assert kw_vocal["duration"] == 210.0
+assert kw_vocal["seed"] == 42
+assert kw_vocal["use_random_seed"] is False
+
+kw_ja = build_kw({"instrumental": False, "lyrics": "光の中へ", "vocalLanguage": "ja", "bpm": 500, "durationSec": 999})
+assert kw_ja["vocal_language"] == "ja"
+assert kw_ja["bpm"] == 300
+assert kw_ja["duration"] == 210.0
+
+kw_low = build_kw({"bpm": 10, "durationSec": 1})
+assert kw_low["bpm"] == 30
+assert kw_low["duration"] == 5.0
+
+# 3. format_diffrhythm2_lyrics
+fmt_lrc = ns["format_diffrhythm2_lyrics"]
+raw_lrc = """
+[00:12.34][Verse 1]
+[00:14.50]Midnight lights are glowing bright
+[00:20.00][Chorus]
+[00:22.10]Dancing through the neon rain
+"""
+formatted = fmt_lrc(raw_lrc, instrumental=False)
+assert formatted == "[start]\\n[verse]\\nMidnight lights are glowing bright\\n[chorus]\\nDancing through the neon rain\\n[end]", f"Unexpected formatted lyrics: {formatted!r}"
+
+plain = fmt_lrc("Just a simple melody\\nUnder silver stars", instrumental=False)
+assert plain == "[start]\\n[verse]\\nJust a simple melody\\nUnder silver stars\\n[end]", f"Unexpected plain lyrics: {plain!r}"
+
+inst_fb = fmt_lrc("", instrumental=True)
+assert inst_fb == "[start]\\n[intro]\\n[inst]\\n[outro]\\n[end]", f"Unexpected instrumental fallback: {inst_fb!r}"
+inst_override = fmt_lrc("[verse]\\nLeftover lyrics should never sing", instrumental=True)
+assert inst_override == "[start]\\n[intro]\\n[inst]\\n[outro]\\n[end]", f"instrumental=True must ignore leftover lyrics: {inst_override!r}"
+
+# 4. P1-5 & P2-4: unload_current_model cleanup & run_cancellable_subproc timeout_sec
+import os, signal, subprocess, threading, time
+ns2 = {
+    "Any": Any, "os": os, "signal": signal, "subprocess": subprocess,
+    "threading": threading, "time": time, "Path": __import__("pathlib").Path,
+    "LOADED_MODEL_TAG": "bgm_gen:acestep_15",
+    "LOADED_MODEL_REFS": {},
+    "_ACTIVE_COMFY_FLAVOR": None,
+}
+rel_called = []
+ns2["release_gpu_memory"] = lambda: rel_called.append(True)
+for node in tree.body:
+    if isinstance(node, (ast.FunctionDef, ast.ClassDef)) and node.name in {
+        "_cleanup_model_ref", "unload_current_model", "_terminate_proc_tree",
+        "_terminate_job_process", "JobCancelledError", "is_job_cancelled",
+        "run_cancellable_subproc",
+    }:
+        mod = ast.Module(body=[node], type_ignores=[])
+        exec(compile(mod, "<cell3_cleanup>", "exec"), ns2)
+
+unloaded_flags = []
+class _FakeHandler:
+    def __init__(self):
+        self.model = object()
+        self.vae = object()
+        self.text_encoder = object()
+    def unload(self):
+        unloaded_flags.append("unload")
+    def cleanup(self):
+        unloaded_flags.append("cleanup")
+
+fh = _FakeHandler()
+ns2["LOADED_MODEL_REFS"]["dit_handler"] = fh
+ns2["unload_current_model"]()
+assert "unload" in unloaded_flags and "cleanup" in unloaded_flags
+assert fh.model is None and fh.vae is None and fh.text_encoder is None
+assert len(ns2["LOADED_MODEL_REFS"]) == 0 and len(rel_called) == 1
+
+timed_out = False
+try:
+    ns2["run_cancellable_subproc"](
+        {"cancel_event": threading.Event()},
+        [sys.executable, "-c", "import time; time.sleep(10)"],
+        timeout_sec=0.3,
+    )
+except TimeoutError:
+    timed_out = True
+assert timed_out, "run_cancellable_subproc must enforce timeout_sec"
+
+# 5. P0-1 / P0-3 / P1-4 / P2-3: Real mocked execution of _DR2_INFER_RUNNER_SCRIPT
+import json, tempfile, types
+from pathlib import Path
+
+with tempfile.TemporaryDirectory() as td:
+    td_p = Path(td)
+    runner_file = td_p / "_dr2_infer_runner.py"
+    runner_file.write_text(runner_script_val.lstrip("\\n"), encoding="utf-8")
+
+    # Build lightweight pure-Python stubs for numpy, torch, torchaudio, soundfile, inference
+    events = {
+        "dit_half": False,
+        "dec_half": False,
+        "mulan_cpu": False,
+        "empty_cache": False,
+        "lrc_tok_bound": False,
+        "sample_text_shape": None,
+        "sample_text_vals": None,
+        "sample_text_dtype": None,
+        "sample_style_dtype": None,
+        "decode_dtype": None,
+        "fake_stereo_called": False,
+        "written_sr": None,
+        "written_shape": None,
+        "ffmpeg_called": False,
+        "mulan_wavs_shape": None,
+    }
+
+    class _FakeTensor:
+        def __init__(self, data, dtype="float32", device="cpu", shape=None):
+            self.data = data
+            self.dtype = dtype
+            self.device = device
+            if shape is not None:
+                self.shape = tuple(shape)
+            else:
+                self.shape = self._infer_shape(data)
+
+        @staticmethod
+        def _infer_shape(d):
+            if isinstance(d, _FakeTensor):
+                return d.shape
+            if isinstance(d, (list, tuple)):
+                if not d:
+                    return (0,)
+                if isinstance(d[0], (list, tuple)):
+                    lens = {len(x) for x in d}
+                    if len(lens) > 1:
+                        raise ValueError("expected sequence of length mismatch (ragged nested list)")
+                    return (len(d),) + _FakeTensor._infer_shape(d[0])
+                return (len(d),)
+            return ()
+
+        @property
+        def ndim(self):
+            return len(self.shape)
+
+        def _flatten(self, d):
+            if isinstance(d, (list, tuple)):
+                out = []
+                for x in d:
+                    out.extend(self._flatten(x))
+                return out
+            return [d]
+
+        def reshape(self, *dims):
+            if dims == (-1,):
+                flat = self._flatten(self.data)
+                return _FakeTensor(flat, dtype=self.dtype, device=self.device, shape=(len(flat),))
+            return _FakeTensor(self.data, dtype=self.dtype, device=self.device, shape=dims)
+
+        def to(self, device=None, dtype=None):
+            return _FakeTensor(
+                self.data,
+                dtype=dtype or self.dtype,
+                device=device or self.device,
+                shape=self.shape,
+            )
+
+        def detach(self):
+            return self
+
+        def float(self):
+            return _FakeTensor(self.data, dtype="float32", device=self.device, shape=self.shape)
+
+        def cpu(self):
+            return _FakeTensor(self.data, dtype=self.dtype, device="cpu", shape=self.shape)
+
+        def squeeze(self, dim=0):
+            if self.ndim > dim and self.shape[dim] == 1:
+                new_shape = self.shape[:dim] + self.shape[dim + 1:]
+                new_data = self.data[0] if dim == 0 and isinstance(self.data, list) and len(self.data) == 1 else self.data
+                return _FakeTensor(new_data, dtype=self.dtype, device=self.device, shape=new_shape)
+            return self
+
+        def unsqueeze(self, dim=0):
+            new_shape = self.shape[:dim] + (1,) + self.shape[dim:]
+            new_data = [self.data] if dim == 0 else self.data
+            return _FakeTensor(new_data, dtype=self.dtype, device=self.device, shape=new_shape)
+
+        def transpose(self, d0, d1):
+            sh = list(self.shape)
+            sh[d0], sh[d1] = sh[d1], sh[d0]
+            return _FakeTensor(self.data, dtype=self.dtype, device=self.device, shape=tuple(sh))
+
+        def __getitem__(self, idx):
+            if isinstance(idx, tuple) and len(idx) == 2 and isinstance(idx[1], slice):
+                start, stop, step = idx[1].indices(self.shape[-1])
+                new_len = max(0, (stop - start + (step - 1)) // step)
+                return _FakeTensor([0.1] * new_len, dtype=self.dtype, device=self.device, shape=(self.shape[0], new_len))
+            if isinstance(idx, int) and self.ndim >= 2:
+                return _FakeTensor(self.data, dtype=self.dtype, device=self.device, shape=self.shape[1:])
+            return self
+
+        def numpy(self):
+            return _FakeNpArr(self.data, self.shape)
+
+    class _FakeNpArr:
+        def __init__(self, data, shape):
+            self.data = data
+            self.shape = tuple(shape)
+        @property
+        def ndim(self):
+            return len(self.shape)
+        @property
+        def size(self):
+            p = 1
+            for s in self.shape:
+                p *= s
+            return p
+        @property
+        def T(self):
+            return _FakeNpArr(self.data, tuple(reversed(self.shape)))
+        def __getitem__(self, idx):
+            if isinstance(idx, tuple) and len(idx) == 2 and idx[0] is None and isinstance(idx[1], slice):
+                return _FakeNpArr([self.data], (1,) + self.shape)
+            return self
+        def mean(self, axis=1):
+            return _FakeNpArr(self.data, (self.shape[0],))
+
+    fake_np = types.ModuleType("numpy")
+    fake_np.float32 = "float32"
+    fake_np.random = types.SimpleNamespace(seed=lambda s: None)
+    fake_np.asarray = lambda x, dtype=None: x if isinstance(x, _FakeNpArr) else _FakeNpArr(x, (2, 100))
+    fake_np.clip = lambda a, lo, hi: a
+
+    class _NoGrad:
+        def __enter__(self): return None
+        def __exit__(self, *a): return False
+
+    fake_torch = types.ModuleType("torch")
+    fake_torch.Tensor = _FakeTensor
+    fake_torch.long = "int64"
+    fake_torch.float16 = "float16"
+    fake_torch.float32 = "float32"
+    fake_torch.manual_seed = lambda s: None
+    fake_torch.inference_mode = _NoGrad
+    fake_torch.tensor = lambda data, dtype=None: _FakeTensor(data, dtype=dtype or "float32")
+    fake_torch.from_numpy = lambda arr: _FakeTensor(arr.data, dtype="float32", shape=arr.shape)
+    fake_torch.cuda = types.SimpleNamespace(
+        is_available=lambda: True,
+        manual_seed_all=lambda s: None,
+        empty_cache=lambda: events.__setitem__("empty_cache", True),
+    )
+
+    fake_torchaudio = types.ModuleType("torchaudio")
+    fake_torchaudio.functional = types.SimpleNamespace(
+        resample=lambda t, orig_freq, new_freq: _FakeTensor(t.data, dtype=t.dtype, device=t.device, shape=(t.shape[0], max(1, int(t.shape[-1] * new_freq / orig_freq))))
+    )
+
+    fake_sf = types.ModuleType("soundfile")
+    def _fake_sf_read(path_str, dtype="float32", always_2d=True):
+        if str(path_str).endswith(".m4a"):
+            raise RuntimeError("libsndfile unsupported m4a")
+        if "empty" in str(path_str):
+            return _FakeNpArr([], (0, 1)), 24000
+        return _FakeNpArr([0.1] * 4800, (4800, 2)), 48000
+    def _fake_sf_write(path_str, data, sr, subtype=None):
+        events["written_sr"] = sr
+        events["written_shape"] = data.shape
+        Path(path_str).write_bytes(b"RIFF_FAKE_WAV")
+    fake_sf.read = _fake_sf_read
+    fake_sf.write = _fake_sf_write
+
+    class _FakeDiT:
+        def __init__(self):
+            self._dtype = "float32"
+        def half(self):
+            events["dit_half"] = True
+            self._dtype = "float16"
+            return self
+        def parameters(self):
+            return iter([_FakeTensor([1.0], dtype=self._dtype)])
+        def sample_block_cache(self, text, duration, style_prompt, steps, cfg_strength, process_bar=False):
+            events["sample_text_shape"] = text.shape
+            events["sample_text_vals"] = text.data
+            events["sample_text_dtype"] = text.dtype
+            events["sample_style_dtype"] = style_prompt.dtype
+            return (_FakeTensor([0.2] * 32, dtype=self._dtype, device="cuda", shape=(1, duration, 64)),)
+
+    class _FakeMulan:
+        def __call__(self, wavs=None, texts=None):
+            if wavs is not None:
+                events["mulan_wavs_shape"] = wavs.shape
+            return _FakeTensor([0.5] * 16, dtype="float32", device="cuda", shape=(1, 16))
+        def to(self, dev):
+            if dev == "cpu":
+                events["mulan_cpu"] = True
+            return self
+
+    class _FakeDecoder:
+        def __init__(self):
+            self._dtype = "float32"
+            self.h = types.SimpleNamespace(sampling_rate=44100)
+        def half(self):
+            events["dec_half"] = True
+            self._dtype = "float16"
+            return self
+        def parameters(self):
+            return iter([_FakeTensor([1.0], dtype=self._dtype)])
+        def decode_audio(self, lat, overlap=5, chunk_size=20):
+            events["decode_dtype"] = lat.dtype
+            return _FakeTensor([0.1] * 100, dtype=self._dtype, device="cuda", shape=(1, 1, 100))
+
+    fake_inf = types.ModuleType("inference")
+    fake_inf.lrc_tokenizer = None
+    fake_inf.prepare_model = lambda repo, device: (_FakeDiT(), _FakeMulan(), object(), _FakeDecoder())
+    def _fake_parse_lyrics(txt):
+        events["lrc_tok_bound"] = fake_inf.lrc_tokenizer is not None
+        # Ragged nested list[list[int]] like real DiffRhythm 2 parse_lyrics!
+        return [[1, 2, 3], [4, 5], [6, 7, 8, 9]]
+    fake_inf.parse_lyrics = _fake_parse_lyrics
+    def _fake_make_stereo(mono_np, sr):
+        events["fake_stereo_called"] = True
+        assert sr == 44100
+        assert mono_np.ndim == 2 and mono_np.shape[0] == 1, f"Expected (1, T) 2D input for make_fake_stereo, got {mono_np.shape}"
+        return _FakeNpArr(mono_np.data, (2, mono_np.shape[1]))
+    fake_inf.make_fake_stereo = _fake_make_stereo
+
+    # Monkeypatch subprocess.run for ffmpeg transcode fallback
+    orig_subproc_run = subprocess.run
+    def _fake_subproc_run(cmd, *a, **kw):
+        if cmd and cmd[0] == "ffmpeg":
+            events["ffmpeg_called"] = True
+            Path(cmd[-1]).write_bytes(b"RIFF_TMP")
+            return types.SimpleNamespace(returncode=0)
+        return orig_subproc_run(cmd, *a, **kw)
+
+    saved = {k: sys.modules.get(k) for k in ("numpy", "torch", "torchaudio", "soundfile", "inference")}
+    sys.modules["numpy"] = fake_np
+    sys.modules["torch"] = fake_torch
+    sys.modules["torchaudio"] = fake_torchaudio
+    sys.modules["soundfile"] = fake_sf
+    sys.modules["inference"] = fake_inf
+    subprocess.run = _fake_subproc_run
+    orig_argv = list(sys.argv)
+    try:
+        # Case A: Text style + ragged nested lyrics + CUDA fp16 + custom 44100Hz + make_fake_stereo
+        req_a = td_p / "req_a.json"
+        out_a = td_p / "out_a.wav"
+        meta_a = td_p / "meta_a.json"
+        req_a.write_text(json.dumps({
+            "lyrics": "[start]\\n[verse]\\nHello\\nWorld\\n[end]",
+            "style_text": "synth pop",
+            "ref_audio": "",
+            "duration_sec": 10.0,
+            "steps": 8,
+            "seed": 42,
+            "out_wav": str(out_a),
+            "meta_out": str(meta_a),
+        }), encoding="utf-8")
+        sys.argv = [str(runner_file), str(req_a)]
+        run_ns = {"__name__": "__main__"}
+        exec(compile(runner_file.read_text(encoding="utf-8"), str(runner_file), "exec"), run_ns)
+        assert events["lrc_tok_bound"] is True
+        assert events["dit_half"] is True and events["dec_half"] is True
+        assert events["mulan_cpu"] is True and events["empty_cache"] is True
+        assert events["sample_text_shape"] == (1, 9), f"Unexpected lyrics tensor shape: {events['sample_text_shape']}"
+        assert events["sample_text_vals"] == [[1, 2, 3, 4, 5, 6, 7, 8, 9]]
+        assert events["sample_text_dtype"] == "int64"
+        assert events["sample_style_dtype"] == "float16"
+        assert events["decode_dtype"] == "float16"
+        assert events["fake_stereo_called"] is True
+        assert events["written_sr"] == 44100
+        assert events["written_shape"] == (100, 2)
+        assert out_a.is_file()
+        meta_a_data = json.loads(meta_a.read_text(encoding="utf-8"))
+        assert meta_a_data["sampleRate"] == 44100
+
+        # Case B: .m4a ref_audio fails sf.read -> falls back to ffmpeg transcode -> resampled to 24kHz
+        ref_m4a = td_p / "ref_style.m4a"
+        ref_m4a.write_bytes(b"m4a-stub")
+        req_b = td_p / "req_b.json"
+        out_b = td_p / "out_b.wav"
+        meta_b = td_p / "meta_b.json"
+        req_b.write_text(json.dumps({
+            "lyrics": "[start]\\n[inst]\\n[end]",
+            "style_text": "",
+            "ref_audio": str(ref_m4a),
+            "duration_sec": 10.0,
+            "steps": 8,
+            "seed": 7,
+            "out_wav": str(out_b),
+            "meta_out": str(meta_b),
+        }), encoding="utf-8")
+        sys.argv = [str(runner_file), str(req_b)]
+        exec(compile(runner_file.read_text(encoding="utf-8"), str(runner_file), "exec"), {"__name__": "__main__"})
+        assert events["ffmpeg_called"] is True
+        assert events["mulan_wavs_shape"] == (1, 2400), f"Unexpected resampled wav shape: {events['mulan_wavs_shape']}"
+
+        # Case C: Empty ref_audio raises clear RuntimeError
+        empty_wav = td_p / "empty.wav"
+        empty_wav.write_bytes(b"empty")
+        req_c = td_p / "req_c.json"
+        req_c.write_text(json.dumps({
+            "lyrics": "[start]\\n[inst]\\n[end]",
+            "style_text": "",
+            "ref_audio": str(empty_wav),
+            "duration_sec": 10.0,
+            "steps": 8,
+            "seed": 7,
+            "out_wav": str(td_p / "out_c.wav"),
+            "meta_out": str(td_p / "meta_c.json"),
+        }), encoding="utf-8")
+        sys.argv = [str(runner_file), str(req_c)]
+        empty_err = False
+        try:
+            exec(compile(runner_file.read_text(encoding="utf-8"), str(runner_file), "exec"), {"__name__": "__main__"})
+        except RuntimeError as exc:
+            empty_err = "为空" in str(exc)
+        assert empty_err, "Empty ref_audio must raise clear RuntimeError"
+    finally:
+        sys.argv = orig_argv
+        subprocess.run = orig_subproc_run
+        for k, v in saved.items():
+            if v is None:
+                sys.modules.pop(k, None)
+            else:
+                sys.modules[k] = v
+
+print("CELL3_BGM_OK")
+`;
+
+  let bgmOut = "";
+  let lastErr = null;
+  for (const pyBin of ["python3", "python"]) {
+    try {
+      bgmOut = execFileSync(pyBin, ["-c", bgmPyTest], { input: cell3Src, encoding: "utf8" }).trim();
+      lastErr = null;
+      break;
+    } catch (err) {
+      lastErr = err;
+    }
+  }
+  if (lastErr) throw lastErr;
+  assert.equal(bgmOut, "CELL3_BGM_OK");
+
+  // Verify all 4 notebook variants remain strictly identical in cells
+  const colabDir = path.dirname(NOTEBOOK_PATH);
+  for (const file of ["google_flow_worker_g4.ipynb", "google_flow_worker_a100.ipynb", "google_flow_worker_t4.ipynb"]) {
+    const variantNb = JSON.parse(fs.readFileSync(path.join(colabDir, file), "utf8"));
+    assert.deepEqual(variantNb.cells, nb.cells, `${file} cells drifted from google_flow_worker.ipynb`);
+  }
 });

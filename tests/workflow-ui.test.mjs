@@ -302,13 +302,13 @@ async function inspectFrameInvariants(frame) {
     const fullHtml = document.documentElement?.outerHTML || "";
 
     const badStepMatches = [
-      "第一步",
-      "第二步",
-      "第三步",
-      "Step 1",
-      "Step 2",
-      "Step 3",
-    ].filter((needle) => bodyText.includes(needle) || fullHtml.includes(needle));
+      { label: "第一步", re: /第一步/ },
+      { label: "第二步", re: /第二步/ },
+      { label: "第三步", re: /第三步/ },
+      { label: "Step 1/2/3", re: /(?<![A-Za-z0-9-])Step [123](?!(?:\.\d|\d))/ },
+    ]
+      .filter(({ re }) => re.test(bodyText) || re.test(fullHtml))
+      .map(({ label }) => label);
 
     const fileBindings = [];
     document.querySelectorAll("[src], [href]").forEach((el) => {
@@ -598,8 +598,17 @@ test("Google Flow Studio Workflow Canvas UI acceptance suite", async (t) => {
     assert.ok(studioHtml.includes(".react-flow__node"), "studio.html must inline React Flow styles");
     assert.ok(studioHtml.includes("--xy-"), "studio.html must preserve --xy-* CSS variables");
 
-    for (const forbidden of ["第一步", "第二步", "第三步", "Step 1", "Step 2", "Step 3"]) {
-      assert.ok(!studioHtml.includes(forbidden), `studio.html must not contain '${forbidden}'`);
+    const stepGuardRe = /(?<![A-Za-z0-9-])Step [123](?!(?:\.\d|\d))/;
+    assert.equal(stepGuardRe.test("Step 1. Do X"), true, "Narrowed Step regex must still catch 'Step 1. Do X'");
+    assert.equal(stepGuardRe.test("ACE-Step 1.5"), false, "Narrowed Step regex must allow 'ACE-Step 1.5'");
+
+    for (const { label, re } of [
+      { label: "第一步", re: /第一步/ },
+      { label: "第二步", re: /第二步/ },
+      { label: "第三步", re: /第三步/ },
+      { label: "Step 1/2/3", re: stepGuardRe },
+    ]) {
+      assert.ok(!re.test(studioHtml), `studio.html must not contain '${label}'`);
     }
   });
 
@@ -2372,12 +2381,37 @@ test("Google Flow Studio Workflow Canvas UI acceptance suite", async (t) => {
     await frame.locator("#btn-view-workflow").click();
     await frame.locator('[data-wf-node-id="mt_h3_test"]').waitFor({ state: "visible" });
 
-    // 1. Node palette includes [data-add-node="minimax_h3_video"] and clicking it adds a minimax_h3_video node
+    // 1. Preset list item #1 is preset_minimax_h3_r2v (both in presets modal and selector)
+    await frame.locator("#btn-wf-presets").click();
+    await frame.locator("#wf-presets-modal").waitFor({ state: "visible" });
+    const firstPresetId = await frame
+      .locator("#wf-presets-modal [data-preset-card]")
+      .first()
+      .getAttribute("data-preset-card");
+    assert.equal(firstPresetId, "preset_minimax_h3_r2v", "preset_minimax_h3_r2v must be the 1st preset");
+    await page.keyboard.press("Escape");
+    await frame.locator("#wf-presets-modal").waitFor({ state: "detached" });
+
+    // 1b. Node palette includes [data-add-node="minimax_h3_video"] BEFORE [data-add-node="video_gen"]
     await frame.locator("#btn-wf-add-node").click();
     await frame.locator("#wf-node-palette-menu").waitFor({ state: "visible" });
+    const paletteTypes = await frame
+      .locator("#wf-node-palette-menu [data-add-node]")
+      .evaluateAll((els) => els.map((el) => el.getAttribute("data-add-node")));
+    const h3PaletteIdx = paletteTypes.indexOf("minimax_h3_video");
+    const vidGenPaletteIdx = paletteTypes.indexOf("video_gen");
+    assert.ok(h3PaletteIdx >= 0 && vidGenPaletteIdx >= 0, "Palette must include both minimax_h3_video and video_gen");
+    assert.ok(
+      h3PaletteIdx < vidGenPaletteIdx,
+      `minimax_h3_video (idx=${h3PaletteIdx}) must appear before video_gen (idx=${vidGenPaletteIdx})`
+    );
     const h3PaletteItem = frame.locator('#wf-node-palette-menu [data-add-node="minimax_h3_video"]');
-    assert.equal(await h3PaletteItem.count(), 1, "Palette must include minimax_h3_video");
     await h3PaletteItem.click();
+
+    // Auto-layout & fit-view so newly added node does not overlap mt_h3_test
+    await frame.locator("#btn-wf-auto-layout").click();
+    await frame.locator("#btn-wf-fit-view").click();
+    await page.waitForTimeout(160);
 
     const h3Node = frame.locator('.react-flow__node [data-wf-node-type="minimax_h3_video"]').first();
     await h3Node.waitFor({ state: "visible" });
@@ -2465,6 +2499,74 @@ test("Google Flow Studio Workflow Canvas UI acceptance suite", async (t) => {
     const mtOverlapVal = await mtNode.locator('input[aria-label="连续段前重叠"]').inputValue();
     assert.equal(mtMaxSegVal, "5");
     assert.equal(mtOverlapVal, "0");
+
+    // 2b. Newly added motion_transfer node defaults to MiniMax-H3 (with MiniMax-H3 button first)
+    await frame.locator("#btn-wf-add-node").click();
+    await frame.locator('#wf-node-palette-menu [data-add-node="motion_transfer"]').click();
+    await frame.locator("#btn-wf-auto-layout").click();
+    await frame.locator("#btn-wf-fit-view").click();
+    await page.waitForTimeout(160);
+    const newMtNode = frame.locator('.react-flow__node [data-wf-node-type="motion_transfer"]').last();
+    await newMtNode.waitFor({ state: "visible" });
+    const mtEngineBtns = newMtNode.locator('[role="group"][aria-label="推理引擎"] button');
+    assert.equal((await mtEngineBtns.first().textContent())?.trim(), "MiniMax-H3", "MiniMax-H3 button must be first");
+    assert.equal(
+      await mtEngineBtns.first().evaluate((el) => el.classList.contains("active")),
+      true,
+      "Newly added motion_transfer node must default to MiniMax-H3 engine"
+    );
+    await newMtNode.getByText("Turbo 4步").waitFor({ state: "visible" });
+
+    // 2c. BgmGenNode dual-engine switcher (ACE-Step 1.5 default / DiffRhythm 2)
+    await frame.locator("#btn-wf-add-node").click();
+    await frame.locator('#wf-node-palette-menu [data-add-node="bgm_gen"]').click();
+    await frame.locator("#btn-wf-auto-layout").click();
+    await frame.locator("#btn-wf-fit-view").click();
+    await page.waitForTimeout(160);
+    const bgmNode = frame.locator('.react-flow__node [data-wf-node-type="bgm_gen"]').first();
+    await bgmNode.waitFor({ state: "visible" });
+
+    const aceBtn = bgmNode.getByRole("button", { name: "ACE-Step 1.5" });
+    const dr2Btn = bgmNode.getByRole("button", { name: "DiffRhythm 2" });
+    const instCheckbox = bgmNode.locator('label.wf-checkbox-row:has-text("纯音乐（无人声）") input[type="checkbox"]');
+    assert.equal(await aceBtn.evaluate((el) => el.classList.contains("active")), true, "BgmGenNode must default to ACE-Step 1.5");
+    assert.equal(await instCheckbox.isChecked(), true, "ACE-Step 1.5 default instrumental must be checked");
+    await bgmNode.getByText("BPM（30–300）").waitFor({ state: "visible" });
+    await bgmNode.getByText("人声语种").waitFor({ state: "visible" });
+    assert.equal(await bgmNode.getByText(/歌词（可选/).count(), 0, "Lyrics editor hidden when ACE-Step 1.5 instrumental is checked");
+
+    // Switch to DiffRhythm 2 -> auto-unchecks instrumental, expands lyrics editor, hides BPM/vocalLanguage
+    await dr2Btn.click();
+    assert.equal(await dr2Btn.evaluate((el) => el.classList.contains("active")), true);
+    assert.equal(await instCheckbox.isChecked(), false, "Switching to DiffRhythm 2 must auto-uncheck instrumental");
+    await bgmNode.getByText(/歌词（可选/).waitFor({ state: "visible" });
+    assert.equal(await bgmNode.getByText("BPM（30–300）").count(), 0);
+    assert.equal(await bgmNode.getByText("人声语种").count(), 0);
+
+    // P1-2: Re-checking instrumental on DiffRhythm 2 hides lyrics editor consistently across engines
+    await instCheckbox.click();
+    assert.equal(await instCheckbox.isChecked(), true);
+    assert.equal(await bgmNode.getByText(/歌词（可选/).count(), 0, "Checking instrumental on DiffRhythm 2 must hide lyrics editor");
+    await instCheckbox.click();
+    await bgmNode.getByText(/歌词（可选/).waitFor({ state: "visible" });
+
+    // Switch back to ACE-Step 1.5 -> reveals BPM & vocal language controls again
+    await aceBtn.click();
+    assert.equal(await aceBtn.evaluate((el) => el.classList.contains("active")), true);
+    await bgmNode.getByText("BPM（30–300）").waitFor({ state: "visible" });
+    await bgmNode.getByText("人声语种").waitFor({ state: "visible" });
+
+    // P1-7: BPM draft typing intermediate values ("1", "12") works smoothly and clamps on blur/Enter
+    const bpmInput = bgmNode.locator('input[type="number"][min="30"][max="300"]');
+    await bpmInput.fill("12");
+    assert.equal(await bpmInput.inputValue(), "12", "Intermediate BPM draft '12' must not be prematurely clobbered");
+    await bpmInput.press("Enter");
+    assert.equal(await bpmInput.inputValue(), "30", "Pressing Enter on BPM '12' must clamp to 30");
+    await bpmInput.fill("128");
+    assert.equal(await bpmInput.inputValue(), "128");
+    await bpmInput.fill("999");
+    await bpmInput.blur();
+    assert.equal(await bpmInput.inputValue(), "300", "Blurring BPM '999' must clamp to 300");
 
     // 3. Load preset_minimax_h3_r2v from selector and verify invariants
     await frame.locator("#wf-selector").click();
