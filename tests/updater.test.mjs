@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { execFileSync } from "node:child_process";
 import {
   applyPluginUpdate,
   checkPluginUpdate,
@@ -10,6 +11,7 @@ import {
   computeUpdateKey,
   createPluginUpdateChecker,
   getPluginInfo,
+  inspectGitCommitRelation,
   isUpdateCacheFresh,
   parseGithubRepo,
 } from "../server/updater.mjs";
@@ -594,4 +596,314 @@ test("createPluginUpdateChecker handles TTL caching, opt-out, dismissal, silent 
   assert.equal(redacted.includes("alice:pw99"), false);
   assert.match(redacted, /https:\/\/\[REDACTED\]@github\.com/);
   assert.match(redacted, /http:\/\/\[REDACTED\]@127\.0\.0\.1:7890/);
+});
+
+test("checkPluginUpdate never falsely reports update when local is ahead of remote or remote semver < local semver, while still detecting same-version hotfixes", async (t) => {
+  const dir = makeTempDir("flow-updater-ahead-");
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+
+  const remoteSha = "1111111aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+  const localAheadSha = "2222222bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+  const remoteHotfixSha = "3333333ccccccccccccccccccccccccccccccccc";
+
+  const makeRemoteFetcher = ({ version, sha, releaseTag = null, message = "remote commit" }) => async (url) => {
+    if (url.endsWith("/repos/LanceHE6/agy-google-flow")) {
+      return { ok: true, status: 200, data: { default_branch: "main" } };
+    }
+    if (url.endsWith("/releases/latest")) {
+      if (!releaseTag) return { ok: false, status: 404, data: null };
+      return {
+        ok: true,
+        status: 200,
+        data: { tag_name: releaseTag, html_url: `https://github.com/LanceHE6/agy-google-flow/releases/tag/${releaseTag}`, body: message },
+      };
+    }
+    if (url.endsWith("/plugin.json")) {
+      return { ok: true, status: 200, data: { version } };
+    }
+    if (url.includes("/commits/")) {
+      return { ok: true, status: 200, data: { sha, commit: { message } } };
+    }
+    return { ok: false, status: 404, data: null };
+  };
+
+  // 1. Git repo: local v1.3.0 ahead of remote v1.2.0 (remoteSha is ancestor of HEAD -> ahead=2, behind=0)
+  fs.mkdirSync(path.join(dir, ".git"));
+  fs.writeFileSync(
+    path.join(dir, "plugin.json"),
+    JSON.stringify({
+      name: "google-flow",
+      version: "1.3.0",
+      repository: "https://github.com/LanceHE6/agy-google-flow",
+    })
+  );
+
+  const aheadRes = await checkPluginUpdate({
+    pluginDir: dir,
+    fetchJson: makeRemoteFetcher({ version: "1.2.0", sha: remoteSha, releaseTag: "v1.2.0", message: "v1.2.0" }),
+    execCmd: async (_cmd, args) => {
+      if (args[0] === "rev-parse" && args[1] === "--abbrev-ref") return { stdout: "main", stderr: "" };
+      if (args[0] === "rev-parse" && args[1] === "HEAD") return { stdout: localAheadSha, stderr: "" };
+      if (args[0] === "rev-list" && args.includes("--left-right")) return { stdout: "2\t0", stderr: "" };
+      return { stdout: "", stderr: "" };
+    },
+  });
+  assert.equal(aheadRes.hasUpdate, false, "Local v1.3.0 ahead of origin/main v1.2.0 must NOT report update");
+  assert.equal(aheadRes.hasVersionUpdate, false);
+  assert.equal(aheadRes.hasCommitUpdate, false);
+  assert.equal(aheadRes.localAhead, true);
+  assert.equal(aheadRes.updateStatus, "ahead");
+  assert.equal(aheadRes.aheadCount, 2);
+  assert.equal(aheadRes.behindCount, 0);
+  assert.equal(aheadRes.updateKey, "");
+
+  // 2. Git repo: local v1.2.0 ahead of remote v1.2.0 (same semver, 1 unpushed local commit -> behind=0)
+  fs.writeFileSync(
+    path.join(dir, "plugin.json"),
+    JSON.stringify({
+      name: "google-flow",
+      version: "1.2.0",
+      repository: "https://github.com/LanceHE6/agy-google-flow",
+    })
+  );
+  const sameVerAheadRes = await checkPluginUpdate({
+    pluginDir: dir,
+    fetchJson: makeRemoteFetcher({ version: "1.2.0", sha: remoteSha }),
+    execCmd: async (_cmd, args) => {
+      if (args[0] === "rev-parse" && args[1] === "--abbrev-ref") return { stdout: "main", stderr: "" };
+      if (args[0] === "rev-parse" && args[1] === "HEAD") return { stdout: localAheadSha, stderr: "" };
+      if (args[0] === "rev-list" && args.includes("--left-right")) return { stdout: "1\t0", stderr: "" };
+      return { stdout: "", stderr: "" };
+    },
+  });
+  assert.equal(sameVerAheadRes.hasUpdate, false, "Same-version local ahead commit must NOT report update");
+  assert.equal(sameVerAheadRes.localAhead, true);
+  assert.equal(sameVerAheadRes.updateStatus, "ahead");
+
+  // 3. Git repo: local v1.2.0 behind remote v1.2.0 hotfix commit (behind > 0) -> MUST report hasUpdate: true
+  const hotfixBehindRes = await checkPluginUpdate({
+    pluginDir: dir,
+    fetchJson: makeRemoteFetcher({ version: "1.2.0", sha: remoteHotfixSha, message: "hotfix: upload timeout" }),
+    execCmd: async (_cmd, args) => {
+      if (args[0] === "rev-parse" && args[1] === "--abbrev-ref") return { stdout: "main", stderr: "" };
+      if (args[0] === "rev-parse" && args[1] === "HEAD") return { stdout: remoteSha, stderr: "" };
+      if (args[0] === "rev-list" && args.includes("--left-right")) return { stdout: "0\t1", stderr: "" };
+      return { stdout: "", stderr: "" };
+    },
+  });
+  assert.equal(hotfixBehindRes.hasUpdate, true, "Same-version remote hotfix with behind > 0 must report update");
+  assert.equal(hotfixBehindRes.hasVersionUpdate, false);
+  assert.equal(hotfixBehindRes.hasCommitUpdate, true);
+  assert.equal(hotfixBehindRes.behindCount, 1);
+  assert.equal(hotfixBehindRes.updateStatus, "update_available");
+
+  // 4. Git repo: local v1.2.0 behind unfetched remote v1.2.0 hotfix (git rev-list throws bad revision) -> hasUpdate: true
+  const hotfixUnfetchedRes = await checkPluginUpdate({
+    pluginDir: dir,
+    fetchJson: makeRemoteFetcher({ version: "1.2.0", sha: remoteHotfixSha, message: "hotfix: unfetched" }),
+    execCmd: async (_cmd, args) => {
+      if (args[0] === "rev-parse" && args[1] === "--abbrev-ref") return { stdout: "main", stderr: "" };
+      if (args[0] === "rev-parse" && args[1] === "HEAD") return { stdout: remoteSha, stderr: "" };
+      if (args[0] === "rev-list") throw new Error("fatal: bad revision");
+      return { stdout: "", stderr: "" };
+    },
+  });
+  assert.equal(hotfixUnfetchedRes.hasUpdate, true);
+  assert.equal(hotfixUnfetchedRes.hasCommitUpdate, true);
+
+  // 5. Git repo: shallow/diverged local v1.3.0 vs older remote v1.2.0 where rev-list throws -> semver guard blocks update
+  fs.writeFileSync(
+    path.join(dir, "plugin.json"),
+    JSON.stringify({
+      name: "google-flow",
+      version: "1.3.0",
+      repository: "https://github.com/LanceHE6/agy-google-flow",
+    })
+  );
+  const shallowOlderRemoteRes = await checkPluginUpdate({
+    pluginDir: dir,
+    fetchJson: makeRemoteFetcher({ version: "1.2.0", sha: remoteSha, releaseTag: "v1.2.0" }),
+    execCmd: async (_cmd, args) => {
+      if (args[0] === "rev-parse" && args[1] === "--abbrev-ref") return { stdout: "main", stderr: "" };
+      if (args[0] === "rev-parse" && args[1] === "HEAD") return { stdout: localAheadSha, stderr: "" };
+      if (args[0] === "rev-list") throw new Error("fatal: bad revision");
+      return { stdout: "", stderr: "" };
+    },
+  });
+  assert.equal(shallowOlderRemoteRes.hasUpdate, false);
+  assert.equal(shallowOlderRemoteRes.hasCommitUpdate, false);
+  assert.equal(shallowOlderRemoteRes.localAhead, true);
+  assert.equal(shallowOlderRemoteRes.updateStatus, "ahead");
+
+  // 6. Preview channel: currently on dev branch ahead of origin/dev -> hasUpdate: false
+  const previewAheadRes = await checkPluginUpdate({
+    pluginDir: dir,
+    channel: "preview",
+    previewBranch: "dev",
+    fetchJson: makeRemoteFetcher({ version: "1.2.0", sha: remoteSha }),
+    execCmd: async (_cmd, args) => {
+      if (args[0] === "rev-parse" && args[1] === "--abbrev-ref") return { stdout: "dev", stderr: "" };
+      if (args[0] === "rev-parse" && args[1] === "HEAD") return { stdout: localAheadSha, stderr: "" };
+      if (args[0] === "rev-list" && args.includes("--left-right")) return { stdout: "1\t0", stderr: "" };
+      return { stdout: "", stderr: "" };
+    },
+  });
+  assert.equal(previewAheadRes.hasUpdate, false);
+  assert.equal(previewAheadRes.hasCommitUpdate, false);
+  assert.equal(previewAheadRes.localAhead, true);
+  assert.equal(previewAheadRes.updateStatus, "ahead");
+
+  // 7. Non-git mode: remote semver 1.2.0 < local semver 1.3.0 -> hasUpdate: false
+  const nonGitDir = makeTempDir("flow-updater-nongit-");
+  t.after(() => fs.rmSync(nonGitDir, { recursive: true, force: true }));
+  fs.writeFileSync(
+    path.join(nonGitDir, "plugin.json"),
+    JSON.stringify({
+      name: "google-flow",
+      version: "1.3.0",
+      repository: "https://github.com/LanceHE6/agy-google-flow",
+    })
+  );
+  const nonGitOlderRes = await checkPluginUpdate({
+    pluginDir: nonGitDir,
+    fetchJson: makeRemoteFetcher({ version: "1.2.0", sha: remoteSha, releaseTag: "v1.2.0" }),
+  });
+  assert.equal(nonGitOlderRes.isGitRepo, false);
+  assert.equal(nonGitOlderRes.hasUpdate, false, "Non-git mode with remote 1.2.0 < local 1.3.0 must NOT report update");
+  assert.equal(nonGitOlderRes.hasVersionUpdate, false);
+  assert.equal(nonGitOlderRes.hasCommitUpdate, false);
+  assert.equal(nonGitOlderRes.localAhead, true);
+  assert.equal(nonGitOlderRes.updateStatus, "ahead");
+
+  // 8. Real git repository integration: HEAD at v1.3.0 ahead of ancestor commit v1.2.0
+  const realRepoDir = makeTempDir("flow-updater-realgit-");
+  t.after(() => fs.rmSync(realRepoDir, { recursive: true, force: true }));
+  const runGit = (args) =>
+    execFileSync("git", args, {
+      cwd: realRepoDir,
+      encoding: "utf8",
+      windowsHide: true,
+      env: {
+        ...process.env,
+        GIT_AUTHOR_NAME: "Test",
+        GIT_AUTHOR_EMAIL: "test@example.com",
+        GIT_COMMITTER_NAME: "Test",
+        GIT_COMMITTER_EMAIL: "test@example.com",
+      },
+    }).trim();
+
+  runGit(["init", "-b", "main"]);
+  fs.writeFileSync(
+    path.join(realRepoDir, "plugin.json"),
+    JSON.stringify({ name: "google-flow", version: "1.2.0", repository: "https://github.com/LanceHE6/agy-google-flow" })
+  );
+  runGit(["add", "plugin.json"]);
+  runGit(["commit", "-m", "v1.2.0"]);
+  const v120Sha = runGit(["rev-parse", "HEAD"]);
+
+  fs.writeFileSync(
+    path.join(realRepoDir, "plugin.json"),
+    JSON.stringify({ name: "google-flow", version: "1.3.0", repository: "https://github.com/LanceHE6/agy-google-flow" })
+  );
+  runGit(["add", "plugin.json"]);
+  runGit(["commit", "-m", "v1.3.0"]);
+  const v130Sha = runGit(["rev-parse", "HEAD"]);
+
+  const rel = await inspectGitCommitRelation(realRepoDir, { localCommit: v130Sha, remoteCommit: v120Sha });
+  assert.deepEqual(rel, { status: "ahead", ahead: 1, behind: 0, isRemoteAncestor: true });
+
+  const realAheadCheck = await checkPluginUpdate({
+    pluginDir: realRepoDir,
+    fetchJson: makeRemoteFetcher({ version: "1.2.0", sha: v120Sha, releaseTag: "v1.2.0" }),
+  });
+  assert.equal(realAheadCheck.hasUpdate, false);
+  assert.equal(realAheadCheck.localAhead, true);
+  assert.equal(realAheadCheck.updateStatus, "ahead");
+  assert.equal(realAheadCheck.aheadCount, 1);
+  assert.equal(realAheadCheck.behindCount, 0);
+
+  // 9. Cross-channel switches must NOT be blocked by semver guard:
+  //    (a) main (v1.3.0) -> preview/dev (v1.2.0)
+  const mainToPreview = await checkPluginUpdate({
+    pluginDir: dir,
+    channel: "preview",
+    previewBranch: "dev",
+    fetchJson: makeRemoteFetcher({ version: "1.2.0", sha: remoteHotfixSha }),
+    execCmd: async (_cmd, args) => {
+      if (args[0] === "rev-parse" && args[1] === "--abbrev-ref") return { stdout: "main", stderr: "" };
+      if (args[0] === "rev-parse" && args[1] === "HEAD") return { stdout: localAheadSha, stderr: "" };
+      if (args[0] === "rev-list") throw new Error("fatal: unknown revision");
+      return { stdout: "", stderr: "" };
+    },
+  });
+  assert.equal(mainToPreview.hasBranchSwitch, true);
+  assert.equal(mainToPreview.hasUpdate, true, "Switching main (v1.3.0) -> preview/dev (v1.2.0) must remain allowed");
+  assert.equal(mainToPreview.updateStatus, "update_available");
+
+  //    (b) dev (v1.3.0) -> stable/main (v1.2.0)
+  const devToStable = await checkPluginUpdate({
+    pluginDir: dir,
+    channel: "stable",
+    fetchJson: makeRemoteFetcher({ version: "1.2.0", sha: remoteSha, releaseTag: "v1.2.0" }),
+    execCmd: async (_cmd, args) => {
+      if (args[0] === "rev-parse" && args[1] === "--abbrev-ref") return { stdout: "dev", stderr: "" };
+      if (args[0] === "rev-parse" && args[1] === "HEAD") return { stdout: localAheadSha, stderr: "" };
+      if (args[0] === "rev-list" && args.includes("--left-right")) return { stdout: "2\t0", stderr: "" };
+      return { stdout: "", stderr: "" };
+    },
+  });
+  assert.equal(devToStable.hasBranchSwitch, true);
+  assert.equal(devToStable.hasUpdate, true, "Switching dev (v1.3.0) -> stable/main (v1.2.0) must remain allowed");
+  assert.equal(devToStable.updateStatus, "update_available");
+
+  // 10. Security & efficiency of inspectGitCommitRelation:
+  //     (a) Rejects non-SHA option injection like "--all" without ever invoking execCmd
+  let execCalls = 0;
+  const badShaRes = await inspectGitCommitRelation(dir, {
+    localCommit: localAheadSha,
+    remoteCommit: "--all",
+    execCmd: async () => {
+      execCalls += 1;
+      return { stdout: "0\t1", stderr: "" };
+    },
+  });
+  assert.deepEqual(badShaRes, { status: "unknown", ahead: null, behind: null, isRemoteAncestor: false });
+  assert.equal(execCalls, 0, "Invalid remote SHA like --all must never invoke git execCmd");
+
+  const bothBadShaRes = await inspectGitCommitRelation(dir, {
+    localCommit: "--all",
+    remoteCommit: "--all",
+    execCmd: async () => {
+      execCalls += 1;
+      return { stdout: "0\t0", stderr: "" };
+    },
+  });
+  assert.deepEqual(bothBadShaRes, { status: "unknown", ahead: null, behind: null, isRemoteAncestor: false });
+  assert.equal(execCalls, 0);
+
+  //     (b) Skips redundant second rev-list when first fails with unknown/bad revision, and uses validated localSha
+  const seenRevArgs = [];
+  const missingObjRes = await inspectGitCommitRelation(dir, {
+    localCommit: localAheadSha,
+    remoteCommit: remoteHotfixSha,
+    execCmd: async (_cmd, args) => {
+      seenRevArgs.push(args);
+      throw new Error("fatal: bad revision");
+    },
+  });
+  assert.deepEqual(missingObjRes, { status: "unknown", ahead: null, behind: null, isRemoteAncestor: false });
+  assert.equal(seenRevArgs.length, 1, "Missing remote object must skip redundant second rev-list call");
+  assert.equal(seenRevArgs[0][3], `${localAheadSha}...${remoteHotfixSha}`);
+
+  // 11. FlowStore.setUpdateCache persists localAhead, updateStatus, aheadCount, behindCount
+  const storeDir = makeTempDir("flow-updater-cache-fields-");
+  t.after(() => fs.rmSync(storeDir, { recursive: true, force: true }));
+  const cacheStore = new FlowStore(storeDir);
+  cacheStore.setUpdateCache(realAheadCheck);
+  const savedCache = cacheStore.getUpdateCache();
+  assert.equal(savedCache.hasUpdate, false);
+  assert.equal(savedCache.localAhead, true);
+  assert.equal(savedCache.updateStatus, "ahead");
+  assert.equal(savedCache.aheadCount, 1);
+  assert.equal(savedCache.behindCount, 0);
 });

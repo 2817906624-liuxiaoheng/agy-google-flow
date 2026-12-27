@@ -34,13 +34,17 @@ import {
 } from "../server/browser.mjs";
 import { FlowJobRunner } from "../server/job-runner.mjs";
 import {
+  DRAWER_ASSET_POLL_TIMEOUT_MS,
   PROMPT_CHIP_SELECTOR,
+  UPLOAD_RPC_WAIT_TIMEOUT_MS,
   bindPickedAssetToPrompt,
   classifyPublicError,
   formatReferenceBindDiagnostic,
   inspectBatchExecuteSubmitCandidate,
   pickUploadedAssetCandidate,
+  pollUploadedAssetCandidate,
   resolveMediaUrlsFromDom,
+  snapshotDrawerAssetItems,
   verifyBoundPromptImages,
 } from "../server/flow-driver.mjs";
 
@@ -1444,4 +1448,283 @@ test("flow-driver.mjs uses extracted.urls in onUploadResponse and includeUnloade
     src.includes("leftoverChipRemoveBtns"),
     "Step 4 must clear leftover prompt attachment chips after Clear prompt"
   );
+  assert.ok(
+    src.includes("armUploadCapture()"),
+    "uploadSingleFileViaTrigger must arm response listeners only right before submitting the file"
+  );
+  assert.equal(DRAWER_ASSET_POLL_TIMEOUT_MS, 25000);
+  assert.equal(UPLOAD_RPC_WAIT_TIMEOUT_MS, 25000);
+});
+
+test("pollUploadedAssetCandidate waits past 6s for 2K placeholder card src and strictly rejects historical assets", async () => {
+  const hist1 = {
+    index: 1,
+    isActive: true,
+    src: "https://lh3.googleusercontent.com/hist-1?sig=1",
+    normalizedKey: "https://lh3.googleusercontent.com/hist-1",
+    mediaIds: ["11111111-1111-4111-8111-111111111111"],
+  };
+  const hist2 = {
+    index: 2,
+    isActive: false,
+    src: "https://lh3.googleusercontent.com/hist-2?sig=2",
+    normalizedKey: "https://lh3.googleusercontent.com/hist-2",
+    mediaIds: ["22222222-2222-4222-8222-222222222222"],
+  };
+  const hist3 = {
+    index: 3,
+    isActive: false,
+    src: "https://lh3.googleusercontent.com/hist-3?sig=3",
+    normalizedKey: "https://lh3.googleusercontent.com/hist-3",
+    mediaIds: ["33333333-3333-4333-8333-333333333333"],
+  };
+  const beforeAssetKeys = new Set([hist1.normalizedKey, hist2.normalizedKey, hist3.normalizedKey]);
+  const beforeActiveKeys = new Set([hist1.normalizedKey]);
+
+  // 1. Placeholder card (drawer=4, before=3) has empty src for 10s (beyond old 6s cutoff),
+  //    then CDN thumbnail src populates on poll 11 -> must patiently wait and pick the new card.
+  {
+    let virtualNow = 100000;
+    let pollIdx = 0;
+    const newLoaded = {
+      index: 0,
+      isActive: false,
+      src: "https://lh3.googleusercontent.com/new-2k-ref?sig=9",
+      normalizedKey: "https://lh3.googleusercontent.com/new-2k-ref",
+      mediaIds: ["99999999-9999-4999-8999-999999999999"],
+    };
+    const res = await pollUploadedAssetCandidate({
+      nowFn: () => virtualNow,
+      waitFn: async (ms) => {
+        virtualNow += ms;
+      },
+      timeoutMs: DRAWER_ASSET_POLL_TIMEOUT_MS,
+      pollIntervalMs: 1000,
+      dedupFallbackAfterMs: 2500,
+      beforeAssetKeys,
+      beforeActiveKeys,
+      beforeFirstKey: hist1.normalizedKey,
+      hasPreUploadSnapshot: true,
+      uploadSucceeded: true,
+      snapshotDrawer: async () => {
+        pollIdx += 1;
+        if (pollIdx <= 10) {
+          // Even if a historical item flips active while placeholder is loading, must NEVER pick old item
+          return [
+            { index: 0, isActive: false, src: "", normalizedKey: "", mediaIds: [] },
+            { ...hist1, isActive: false },
+            { ...hist2, isActive: true },
+            hist3,
+          ];
+        }
+        return [newLoaded, hist1, hist2, hist3];
+      },
+    });
+    assert.equal(res.picked?.index, 0);
+    assert.equal(res.picked?.matchReason, "new_drawer_item");
+    assert.equal(res.picked?.normalizedKey, newLoaded.normalizedKey);
+    assert.equal(res.polls, 11);
+    assert.ok(virtualNow - 100000 >= 10000, "Must keep polling past the old 6s timeout");
+  }
+
+  // 2. Placeholder card never receives src before timeout (even if marked active) ->
+  //    must return picked=null and NEVER click a historical card or unloaded placeholder.
+  {
+    let virtualNow = 200000;
+    const res = await pollUploadedAssetCandidate({
+      nowFn: () => virtualNow,
+      waitFn: async (ms) => {
+        virtualNow += ms;
+      },
+      timeoutMs: 5000,
+      pollIntervalMs: 500,
+      dedupFallbackAfterMs: 1000,
+      beforeAssetKeys,
+      beforeActiveKeys,
+      beforeFirstKey: hist1.normalizedKey,
+      hasPreUploadSnapshot: true,
+      uploadSucceeded: true,
+      snapshotDrawer: async () => [
+        { index: 0, isActive: true, src: "", normalizedKey: "", mediaIds: [] },
+        hist1,
+        hist2,
+        hist3,
+      ],
+    });
+    assert.equal(res.picked, null, "Must never pick historical card or empty-src placeholder");
+    assert.equal(res.lastDrawerCount, 4);
+    assert.equal(res.lastPendingPlaceholderCount, 1);
+    assert.equal(
+      formatReferenceBindDiagnostic({
+        lastDrawerCount: res.lastDrawerCount,
+        beforeAssetCount: beforeAssetKeys.size,
+        picked: res.picked,
+        unloadedCount: res.lastPendingPlaceholderCount,
+      }),
+      "drawer=4, before=3, rpcIds=0, rpcUrls=0, picked=none, beforeChips=0, afterChips=0, unloaded=1"
+    );
+  }
+
+  // 3. Same-count drawer where one card temporarily has empty src must NOT trigger early dedup fallback
+  {
+    let virtualNow = 300000;
+    const res = await pollUploadedAssetCandidate({
+      nowFn: () => virtualNow,
+      waitFn: async (ms) => {
+        virtualNow += ms;
+      },
+      timeoutMs: 4000,
+      pollIntervalMs: 500,
+      dedupFallbackAfterMs: 1000,
+      beforeAssetKeys,
+      beforeActiveKeys,
+      beforeFirstKey: hist1.normalizedKey,
+      hasPreUploadSnapshot: true,
+      uploadSucceeded: true,
+      snapshotDrawer: async () => [
+        { index: 0, isActive: false, src: "", normalizedKey: "", mediaIds: [] },
+        { ...hist1, index: 1 },
+        { ...hist2, index: 2 },
+      ],
+    });
+    assert.equal(res.picked, null, "Must suppress dedup fallback while any card has empty src");
+  }
+
+  // 4. Pre-existing permanently empty-src card in drawer (beforeDrawerCount=3, beforeUnloadedCount=1):
+  //    server-deduplicated re-upload of hist1 must NOT be permanently blocked by the pre-existing empty card.
+  {
+    let virtualNow = 400000;
+    const preLoadedKeys = new Set([hist1.normalizedKey, hist2.normalizedKey]);
+    const res = await pollUploadedAssetCandidate({
+      nowFn: () => virtualNow,
+      waitFn: async (ms) => {
+        virtualNow += ms;
+      },
+      timeoutMs: 5000,
+      pollIntervalMs: 500,
+      dedupFallbackAfterMs: 1000,
+      beforeAssetKeys: preLoadedKeys,
+      beforeActiveKeys: new Set([hist1.normalizedKey]),
+      beforeFirstKey: hist1.normalizedKey,
+      beforeDrawerCount: 3,
+      beforeUnloadedCount: 1,
+      hasPreUploadSnapshot: true,
+      uploadSucceeded: true,
+      snapshotDrawer: async () => [
+        { ...hist1, index: 0, isActive: true },
+        { ...hist2, index: 1, isActive: false },
+        { index: 2, isActive: false, src: "", normalizedKey: "", mediaIds: [] },
+      ],
+    });
+    assert.equal(res.picked?.index, 0);
+    assert.equal(res.picked?.matchReason, "dedup_active_fallback");
+    assert.equal(res.picked?.normalizedKey, hist1.normalizedKey);
+  }
+});
+
+test("snapshotDrawerAssetItems extracts img src, ignores empty-attr pageHref, and supports background-image url(...)", async () => {
+  const pageHref = "https://flow.google.com/project/aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee";
+  const imgUrl = "https://lh3.googleusercontent.com/img-card-11111111-2222-4333-8444-555555555555?sig=1";
+  const bgUrl = "https://lh3.googleusercontent.com/bg-card-66666666-7777-4888-8999-000000000000?sig=2";
+  const computedBgUrl = "https://lh3.googleusercontent.com/computed-bg-12345678-1234-4123-8123-123456789abc?sig=3";
+  const relativeMediaPath = "/fx/api/media/99999999-8888-4777-8666-555555555555.jpg";
+  const resolvedRelativeUrl = "https://flow.google.com/fx/api/media/99999999-8888-4777-8666-555555555555.jpg";
+
+  const makeEl = ({
+    inlineBg = "",
+    computedBg = "none",
+    img = null,
+    children = [],
+    classes = [],
+    attrs = {},
+  } = {}) => ({
+    style: { backgroundImage: inlineBg },
+    _computedBg: computedBg,
+    classList: { contains: (c) => classes.includes(c) },
+    getAttribute: (k) => (k in attrs ? attrs[k] : null),
+    querySelector: (sel) => (sel === "img" ? img : null),
+    querySelectorAll: () => children,
+  });
+
+  const btns = [
+    // Card 0: normal <img>
+    makeEl({
+      classes: ["asset-item-active"],
+      img: { currentSrc: imgUrl, src: imgUrl, getAttribute: () => imgUrl },
+    }),
+    // Card 1: empty <img src=""> resolving to pageHref + inline background-image url(...) on child
+    makeEl({
+      img: { currentSrc: "", src: pageHref, getAttribute: () => "" },
+      children: [makeEl({ inlineBg: `url("${bgUrl}")` })],
+    }),
+    // Card 2: multi-layer CSS background-image (SVG spinner + real URL) on single element
+    makeEl({
+      children: [
+        makeEl({
+          computedBg: `url("data:image/svg+xml,<svg></svg>"), linear-gradient(transparent, black), url('${computedBgUrl}')`,
+        }),
+      ],
+    }),
+    // Card 3: unloaded placeholder where currentSrc AND src resolve to pageHref and computed bg is url("<pageHref>")
+    makeEl({
+      img: { currentSrc: pageHref, src: pageHref, getAttribute: () => "" },
+      children: [makeEl({ computedBg: `url("${pageHref}")` })],
+    }),
+    // Card 4: relative URL in img attr + inline SVG fallback -> resolves against pageHref to absolute URL
+    makeEl({
+      img: { currentSrc: "", src: "", getAttribute: () => relativeMediaPath },
+    }),
+    // Card 5: relative URL inside multi-layer background-image
+    makeEl({
+      children: [
+        makeEl({
+          inlineBg: `url("data:image/svg+xml,<svg/>"), url("${relativeMediaPath}")`,
+        }),
+      ],
+    }),
+  ];
+
+  const fakePage = {
+    async evaluate(fn) {
+      const prevWin = globalThis.window;
+      const prevDoc = globalThis.document;
+      globalThis.window = {
+        location: { href: pageHref },
+        getComputedStyle: (el) => ({ backgroundImage: el?._computedBg || "none" }),
+      };
+      globalThis.document = {
+        querySelectorAll: () => btns,
+      };
+      try {
+        return fn();
+      } finally {
+        if (prevWin === undefined) delete globalThis.window;
+        else globalThis.window = prevWin;
+        if (prevDoc === undefined) delete globalThis.document;
+        else globalThis.document = prevDoc;
+      }
+    },
+  };
+
+  const items = await snapshotDrawerAssetItems(fakePage);
+  assert.equal(items.length, 6);
+  assert.equal(items[0].src, imgUrl);
+  assert.equal(items[0].isActive, true);
+  assert.deepEqual(items[0].mediaIds, ["11111111-2222-4333-8444-555555555555"]);
+
+  assert.equal(items[1].src, bgUrl);
+  assert.equal(items[1].normalizedKey, "https://lh3.googleusercontent.com/bg-card-66666666-7777-4888-8999-000000000000");
+  assert.deepEqual(items[1].mediaIds, ["66666666-7777-4888-8999-000000000000"]);
+
+  assert.equal(items[2].src, computedBgUrl, "Must skip leading SVG layer and pick real URL from multi-layer background-image");
+  assert.deepEqual(items[2].mediaIds, ["12345678-1234-4123-8123-123456789abc"]);
+
+  assert.equal(items[3].src, "", "currentSrc === pageHref and computed url(pageHref) must stay empty placeholder");
+  assert.equal(items[3].normalizedKey, "");
+
+  assert.equal(items[4].src, resolvedRelativeUrl, "Relative img src must be absolutized against pageHref");
+  assert.deepEqual(items[4].mediaIds, ["99999999-8888-4777-8666-555555555555"]);
+
+  assert.equal(items[5].src, resolvedRelativeUrl, "Relative background-image url() must be absolutized against pageHref");
+  assert.deepEqual(items[5].mediaIds, ["99999999-8888-4777-8666-555555555555"]);
 });

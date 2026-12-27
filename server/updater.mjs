@@ -251,6 +251,86 @@ async function defaultFetchJson(url, { proxyServer = "" } = {}) {
   }
 }
 
+const GIT_SHA_RE = /^[0-9a-f]{7,40}$/i;
+const GIT_MISSING_OBJECT_RE = /unknown revision|bad revision|bad object|not a valid object name/i;
+
+export async function inspectGitCommitRelation(
+  pluginDir,
+  { localCommit = "", remoteCommit = "", execCmd = runExec } = {}
+) {
+  const localSha = String(localCommit || "").trim();
+  const remoteSha = String(remoteCommit || "").trim();
+  if (!localSha || !remoteSha) {
+    return { status: "unknown", ahead: null, behind: null, isRemoteAncestor: false };
+  }
+  if (!GIT_SHA_RE.test(remoteSha)) {
+    return { status: "unknown", ahead: null, behind: null, isRemoteAncestor: false };
+  }
+  if (localSha === remoteSha) {
+    return { status: "up_to_date", ahead: 0, behind: 0, isRemoteAncestor: true };
+  }
+  const localRef = GIT_SHA_RE.test(localSha) ? localSha : "HEAD";
+
+  // Symmetric rev-list returns "<ahead>\t<behind>" in a single git call and clearly
+  // distinguishes real git output from empty/unrecognized mock exec responses.
+  try {
+    const out = await execCmd(
+      "git",
+      ["rev-list", "--left-right", "--count", `${localRef}...${remoteSha}`],
+      pluginDir,
+      3000
+    );
+    const m = String(out?.stdout || "")
+      .trim()
+      .match(/^(\d+)\s+(\d+)$/);
+    if (m) {
+      const ahead = Number.parseInt(m[1], 10);
+      const behind = Number.parseInt(m[2], 10);
+      if (behind === 0) {
+        return {
+          status: ahead > 0 ? "ahead" : "up_to_date",
+          ahead,
+          behind: 0,
+          isRemoteAncestor: true,
+        };
+      }
+      return {
+        status: ahead > 0 ? "diverged" : "behind",
+        ahead,
+        behind,
+        isRemoteAncestor: false,
+      };
+    }
+  } catch (err) {
+    const errMsg = `${err?.stderr || ""} ${err?.message || ""}`;
+    if (GIT_MISSING_OBJECT_RE.test(errMsg)) {
+      // Remote SHA does not exist in local git object store yet -> skip redundant second rev-list
+      return { status: "unknown", ahead: null, behind: null, isRemoteAncestor: false };
+    }
+  }
+
+  try {
+    const out = await execCmd(
+      "git",
+      ["rev-list", "--count", `${localRef}..${remoteSha}`],
+      pluginDir,
+      3000
+    );
+    const trimmed = String(out?.stdout || "").trim();
+    if (/^\d+$/.test(trimmed)) {
+      const behind = Number.parseInt(trimmed, 10);
+      if (behind === 0) {
+        return { status: "ahead", ahead: null, behind: 0, isRemoteAncestor: true };
+      }
+      return { status: "behind", ahead: null, behind, isRemoteAncestor: false };
+    }
+  } catch {
+    // Remote commit not fetched locally -> not a known ancestor of HEAD
+  }
+
+  return { status: "unknown", ahead: null, behind: null, isRemoteAncestor: false };
+}
+
 export async function checkPluginUpdate({
   pluginDir,
   proxyServer = "",
@@ -311,12 +391,31 @@ export async function checkPluginUpdate({
         ? commitRes.data.commit.message.split(/\r?\n/)[0].trim()
         : "";
 
-    const hasVersionUpdate = compareSemver(branchVersion, info.version) > 0;
+    const versionCmp = compareSemver(branchVersion, info.version);
+    const hasVersionUpdate = versionCmp > 0;
+    const remoteVersionOlder = versionCmp < 0;
     const hasBranchSwitch = Boolean(info.isGitRepo && info.gitBranch && info.gitBranch !== targetBranch);
+    const commitRelation =
+      info.isGitRepo && info.localCommit && remoteCommit
+        ? await inspectGitCommitRelation(pluginDir, {
+            localCommit: info.localCommit,
+            remoteCommit,
+            execCmd,
+          })
+        : { status: "unknown", ahead: null, behind: null, isRemoteAncestor: false };
     const hasCommitUpdate = Boolean(
-      info.isGitRepo && info.localCommit && remoteCommit && info.localCommit !== remoteCommit
+      info.isGitRepo &&
+        info.localCommit &&
+        remoteCommit &&
+        info.localCommit !== remoteCommit &&
+        !commitRelation.isRemoteAncestor &&
+        (hasBranchSwitch || !remoteVersionOlder)
     );
     const hasUpdate = hasVersionUpdate || hasCommitUpdate || hasBranchSwitch;
+    const localAhead = Boolean(
+      !hasUpdate && (commitRelation.status === "ahead" || (!hasBranchSwitch && remoteVersionOlder))
+    );
+    const updateStatus = hasUpdate ? "update_available" : localAhead ? "ahead" : "up_to_date";
 
     const result = {
       ok: true,
@@ -327,6 +426,10 @@ export async function checkPluginUpdate({
       hasVersionUpdate,
       hasCommitUpdate,
       hasBranchSwitch,
+      localAhead,
+      updateStatus,
+      aheadCount: commitRelation.ahead,
+      behindCount: commitRelation.behind,
       updateSource: "preview",
       updateChannel: "preview",
       targetBranch,
@@ -406,16 +509,32 @@ export async function checkPluginUpdate({
       ? commitRes.data.commit.message.split(/\r?\n/)[0].trim()
       : "";
 
-  const hasVersionUpdate = compareSemver(latestVersion, info.version) > 0;
+  const versionCmp = compareSemver(latestVersion, info.version);
+  const hasVersionUpdate = versionCmp > 0;
+  const remoteVersionOlder = versionCmp < 0;
   const hasBranchSwitch = Boolean(info.isGitRepo && info.gitBranch && info.gitBranch !== defaultBranch);
+  const commitRelation =
+    info.isGitRepo && info.localCommit && remoteCommit
+      ? await inspectGitCommitRelation(pluginDir, {
+          localCommit: info.localCommit,
+          remoteCommit,
+          execCmd,
+        })
+      : { status: "unknown", ahead: null, behind: null, isRemoteAncestor: false };
   const hasCommitUpdate = Boolean(
     info.isGitRepo &&
       info.localCommit &&
       remoteCommit &&
       info.localCommit !== remoteCommit &&
-      (!info.gitBranch || info.gitBranch === defaultBranch)
+      (!info.gitBranch || info.gitBranch === defaultBranch) &&
+      !commitRelation.isRemoteAncestor &&
+      !remoteVersionOlder
   );
   const hasUpdate = hasVersionUpdate || hasCommitUpdate || hasBranchSwitch;
+  const localAhead = Boolean(
+    !hasUpdate && (commitRelation.status === "ahead" || (!hasBranchSwitch && remoteVersionOlder))
+  );
+  const updateStatus = hasUpdate ? "update_available" : localAhead ? "ahead" : "up_to_date";
 
   const releaseUrl =
     updateSource === "release" && releaseRes?.data?.html_url
@@ -436,6 +555,10 @@ export async function checkPluginUpdate({
     hasVersionUpdate,
     hasCommitUpdate,
     hasBranchSwitch,
+    localAhead,
+    updateStatus,
+    aheadCount: commitRelation.ahead,
+    behindCount: commitRelation.behind,
     updateSource,
     updateChannel: "stable",
     targetBranch: defaultBranch,
@@ -627,6 +750,10 @@ export function createPluginUpdateChecker({
       hasVersionUpdate: false,
       hasCommitUpdate: false,
       hasBranchSwitch: false,
+      localAhead: false,
+      updateStatus: "up_to_date",
+      aheadCount: 0,
+      behindCount: 0,
       updateSource: effChannel === "preview" ? "preview" : "branch",
       updateChannel: effChannel,
       targetBranch,

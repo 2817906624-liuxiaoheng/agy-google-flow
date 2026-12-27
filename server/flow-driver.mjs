@@ -18,6 +18,10 @@ const AUXILIARY_RPCS = new Set(["nzlxg", "UpteDb", "HTrJv", "jwpduf", "as29s", "
 const VIDEO_POLL_INTERVAL_MS = 5000;
 const VIDEO_POLL_TIMEOUT_MS = 10 * 60 * 1000;
 const IMAGE_SUBMIT_DOM_POLL_INTERVAL_MS = 3000;
+export const UPLOAD_RPC_WAIT_TIMEOUT_MS = 25000;
+export const DRAWER_ASSET_POLL_TIMEOUT_MS = 25000;
+export const DRAWER_ASSET_POLL_INTERVAL_MS = 300;
+export const DRAWER_DEDUP_FALLBACK_WAIT_MS = 2500;
 
 const UUID_ANY_RE = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/gi;
 
@@ -659,6 +663,8 @@ export function pickUploadedAssetCandidate(
     beforeAssetKeys = null,
     beforeActiveKeys = null,
     beforeFirstKey = "",
+    beforeDrawerCount = null,
+    beforeUnloadedCount = 0,
     hasPreUploadSnapshot = false,
     uploadSucceeded = false,
     allowDedupFallback = false,
@@ -677,6 +683,15 @@ export function pickUploadedAssetCandidate(
     const key = itemKeyOf(item);
     return Boolean(key) && beforeSet.size > 0 && beforeSet.has(key);
   };
+  const baselineDrawerCount = Number.isFinite(beforeDrawerCount)
+    ? beforeDrawerCount
+    : beforeSet.size;
+  const baselineUnloadedCount =
+    Number.isFinite(beforeUnloadedCount) && beforeUnloadedCount > 0 ? beforeUnloadedCount : 0;
+  const currentUnloadedCount = assets.filter((item) => !itemKeyOf(item)).length;
+  const hasPendingPlaceholder =
+    currentUnloadedCount > baselineUnloadedCount ||
+    (hasPreUploadSnapshot && assets.length > baselineDrawerCount);
 
   // Priority 1: Exact match against mediaIds or normalized URLs returned by the maseQ upload RPC
   const idSet = normalizeIdSet(uploadedMediaIds);
@@ -706,15 +721,18 @@ export function pickUploadedAssetCandidate(
     }
   }
 
-  // Priority 3: Active highlight ONLY when it is NOT a historical pre-upload residual item
-  const active = assets.find((item) => Boolean(item?.isActive) && !isHistorical(item));
+  // Priority 3: Active highlight ONLY when it has a loaded src/key and is NOT a historical pre-upload residual item
+  const active = assets.find(
+    (item) => Boolean(item?.isActive) && Boolean(itemKeyOf(item)) && !isHistorical(item)
+  );
   if (active) {
     return { ...active, matchReason: "active_class" };
   }
 
   // Priority 4: Same-project deduplicated re-upload that Flow newly highlighted after upload
   // (was NOT active in pre-upload snapshot, so cannot be a stale residual .asset-item-active).
-  if (uploadSucceeded && hasPreUploadSnapshot && beforeSet.size > 0) {
+  // Never fire while a newly inserted placeholder card is still loading its thumbnail src.
+  if (!hasPendingPlaceholder && uploadSucceeded && hasPreUploadSnapshot && beforeSet.size > 0) {
     const newlyActivated = assets.find((item) => {
       if (!item?.isActive) return false;
       const key = itemKeyOf(item);
@@ -732,19 +750,20 @@ export function pickUploadedAssetCandidate(
     }
   }
 
-  // Priority 6: Post-wait deduplicated re-upload fallback ONLY when upload succeeded and the drawer
-  // count stayed identical to pre-upload (no new card added for an identical image).
+  // Priority 6: Post-wait deduplicated re-upload fallback ONLY when upload succeeded, no new
+  // placeholder card is still loading, and the drawer count stayed identical to pre-upload.
   if (
+    !hasPendingPlaceholder &&
     allowDedupFallback &&
     uploadSucceeded &&
     hasPreUploadSnapshot &&
     beforeSet.size > 0 &&
-    assets.length === beforeSet.size
+    assets.length === baselineDrawerCount
   ) {
-    if (assets.length === 1) {
+    if (assets.length === 1 && Boolean(itemKeyOf(assets[0]))) {
       return { ...assets[0], matchReason: "dedup_single_item" };
     }
-    const dedupActive = assets.find((item) => Boolean(item?.isActive));
+    const dedupActive = assets.find((item) => Boolean(item?.isActive) && Boolean(itemKeyOf(item)));
     if (dedupActive) {
       return { ...dedupActive, matchReason: "dedup_active_fallback" };
     }
@@ -852,13 +871,66 @@ async function snapshotStableDrawerAssets(page, maxWaitMs = 1800) {
   return latest;
 }
 
-async function snapshotDrawerAssetItems(page) {
+export async function snapshotDrawerAssetItems(page) {
   const raw = await page
     .evaluate(() => {
+      const pageHref =
+        typeof window !== "undefined" && window.location ? String(window.location.href || "") : "";
+      const normalizeCandidateUrl = (rawUrl) => {
+        const s = String(rawUrl || "").trim();
+        if (!s || /^data:image\/svg/i.test(s)) return "";
+        if (/^(?:data:|blob:)/i.test(s)) return s;
+        if (pageHref) {
+          try {
+            const abs = new URL(s, pageHref).href;
+            return abs === pageHref ? "" : abs;
+          } catch {
+            return s === pageHref ? "" : s;
+          }
+        }
+        return s === pageHref ? "" : s;
+      };
+      const extractBgUrl = (el) => {
+        if (!el) return "";
+        const bgValues = [];
+        const inlineBg = String(el.style?.backgroundImage || "").trim();
+        if (inlineBg && inlineBg !== "none") bgValues.push(inlineBg);
+        if (typeof window !== "undefined" && typeof window.getComputedStyle === "function") {
+          try {
+            const computedBg = String(window.getComputedStyle(el)?.backgroundImage || "").trim();
+            if (computedBg && computedBg !== "none" && computedBg !== inlineBg) {
+              bgValues.push(computedBg);
+            }
+          } catch {
+            // ignore style lookup errors
+          }
+        }
+        for (const rawBg of bgValues) {
+          for (const m of rawBg.matchAll(/url\(\s*(['"]?)(.*?)\1\s*\)/gi)) {
+            const candidate = normalizeCandidateUrl(m?.[2]);
+            if (candidate) return candidate;
+          }
+        }
+        return "";
+      };
+
       const btns = Array.from(document.querySelectorAll(".cdk-overlay-pane button.asset-item"));
       return btns.map((btn, index) => {
         const img = btn.querySelector("img");
-        const src = (img?.currentSrc || img?.src || img?.getAttribute("src") || "").trim();
+        let src =
+          normalizeCandidateUrl(img?.currentSrc) ||
+          normalizeCandidateUrl(img?.src) ||
+          normalizeCandidateUrl(img?.getAttribute?.("src"));
+        if (!src) {
+          const targets = [btn, ...Array.from(btn.querySelectorAll("*"))];
+          for (const el of targets) {
+            const bgUrl = extractBgUrl(el);
+            if (bgUrl) {
+              src = bgUrl;
+              break;
+            }
+          }
+        }
         const isActive =
           btn.classList.contains("asset-item-active") ||
           btn.getAttribute("aria-selected") === "true" ||
@@ -873,6 +945,104 @@ async function snapshotDrawerAssetItems(page) {
     normalizedKey: item.src ? normalizeMediaUrlForSyncKey(item.src) : "",
     mediaIds: item.src ? extractNormalizedUuids(item.src) : [],
   }));
+}
+
+export async function pollUploadedAssetCandidate({
+  snapshotDrawer,
+  waitFn = async (ms) => new Promise((r) => setTimeout(r, ms)),
+  nowFn = () => Date.now(),
+  timeoutMs = DRAWER_ASSET_POLL_TIMEOUT_MS,
+  pollIntervalMs = DRAWER_ASSET_POLL_INTERVAL_MS,
+  dedupFallbackAfterMs = DRAWER_DEDUP_FALLBACK_WAIT_MS,
+  signal = null,
+  beforeAssetKeys = null,
+  beforeActiveKeys = null,
+  beforeFirstKey = "",
+  beforeDrawerCount = null,
+  beforeUnloadedCount = 0,
+  hasPreUploadSnapshot = false,
+  uploadSucceeded = false,
+  uploadedMediaIds = null,
+  uploadedUrlKeys = null,
+} = {}) {
+  const beforeSet =
+    beforeAssetKeys instanceof Set ? beforeAssetKeys : new Set(beforeAssetKeys || []);
+  const baselineDrawerCount = Number.isFinite(beforeDrawerCount)
+    ? beforeDrawerCount
+    : beforeSet.size;
+  const baselineUnloadedCount =
+    Number.isFinite(beforeUnloadedCount) && beforeUnloadedCount > 0 ? beforeUnloadedCount : 0;
+  const pollStart = nowFn();
+  const deadline = pollStart + Math.max(0, timeoutMs);
+  let lastDrawerCount = 0;
+  let lastLoadedCount = 0;
+  let lastPendingPlaceholderCount = 0;
+  let polls = 0;
+  let picked = null;
+
+  while (!signal?.aborted) {
+    polls += 1;
+    const drawerItems = (await snapshotDrawer()) || [];
+    lastDrawerCount = drawerItems.length;
+    lastPendingPlaceholderCount = drawerItems.filter(
+      (item) => !String(item?.normalizedKey || item?.src || "").trim()
+    ).length;
+    lastLoadedCount = drawerItems.length - lastPendingPlaceholderCount;
+
+    picked = pickUploadedAssetCandidate(drawerItems, {
+      beforeAssetKeys: beforeSet,
+      beforeActiveKeys,
+      beforeFirstKey,
+      beforeDrawerCount: baselineDrawerCount,
+      beforeUnloadedCount: baselineUnloadedCount,
+      hasPreUploadSnapshot,
+      uploadSucceeded,
+      allowDedupFallback: false,
+      uploadedMediaIds,
+      uploadedUrlKeys,
+    });
+    if (picked) break;
+
+    const hasPendingPlaceholder =
+      lastPendingPlaceholderCount > baselineUnloadedCount ||
+      (hasPreUploadSnapshot && drawerItems.length > baselineDrawerCount);
+
+    const elapsedMs = nowFn() - pollStart;
+    if (
+      !hasPendingPlaceholder &&
+      uploadSucceeded &&
+      hasPreUploadSnapshot &&
+      beforeSet.size > 0 &&
+      drawerItems.length === baselineDrawerCount &&
+      elapsedMs >= dedupFallbackAfterMs
+    ) {
+      picked = pickUploadedAssetCandidate(drawerItems, {
+        beforeAssetKeys: beforeSet,
+        beforeActiveKeys,
+        beforeFirstKey,
+        beforeDrawerCount: baselineDrawerCount,
+        beforeUnloadedCount: baselineUnloadedCount,
+        hasPreUploadSnapshot,
+        uploadSucceeded,
+        allowDedupFallback: true,
+        uploadedMediaIds,
+        uploadedUrlKeys,
+      });
+      if (picked) break;
+    }
+
+    if (nowFn() >= deadline) break;
+    const remainingMs = deadline - nowFn();
+    await waitFn(Math.min(pollIntervalMs, Math.max(0, remainingMs)));
+  }
+
+  return {
+    picked,
+    lastDrawerCount,
+    lastLoadedCount,
+    lastPendingPlaceholderCount,
+    polls,
+  };
 }
 
 export const PROMPT_CHIP_SELECTOR = [
@@ -899,6 +1069,7 @@ export function formatReferenceBindDiagnostic({
   bindMethod = "",
   beforeEmptyChipCount = 0,
   afterEmptyChipCount = 0,
+  unloadedCount = 0,
 } = {}) {
   const pickedInfo = picked
     ? `${picked.index}:${picked.matchReason || "unknown"}`
@@ -912,6 +1083,9 @@ export function formatReferenceBindDiagnostic({
     `beforeChips=${beforeChipCount}`,
     `afterChips=${afterChipCount}`,
   ];
+  if (unloadedCount > 0) {
+    parts.push(`unloaded=${unloadedCount}`);
+  }
   if (bindMethod) {
     parts.push(`bind=${bindMethod}`);
   }
@@ -1055,15 +1229,34 @@ async function uploadSingleFileViaTrigger(page, triggerLocator, filePath, signal
   const beforeAssetMediaIds = new Set();
   const beforeActiveKeys = new Set();
   let beforeFirstKey = "";
+  let beforeDrawerCount = null;
+  let beforeUnloadedCount = 0;
   let hasPreUploadSnapshot = false;
   let lastDrawerCount = 0;
+  let lastUnloadedCount = 0;
   let picked = null;
   let bindResult = null;
   const uploadedMediaIds = new Set();
   const uploadedUrlKeys = new Set();
+  let uploadCaptureArmed = false;
+  let uploadRpcPromise = Promise.resolve(null);
+
+  const isUploadRpcResponse = (res) => {
+    if (res.request().method() !== "POST") return false;
+    const url = res.url();
+    const postData = res.request().postData() || "";
+    if (url.includes("uploadUserImage") || /\/upload(?:[/?#]|$)/i.test(url)) {
+      return true;
+    }
+    return (
+      url.includes("batchexecute") &&
+      (url.includes("maseQ") || postData.includes("maseQ"))
+    );
+  };
 
   const onAnyUploadResponse = async (res) => {
     try {
+      if (!res.ok()) return;
       if (res.request().method() !== "POST") return;
       const url = res.url();
       if (!url.includes("batchexecute") && !url.includes("upload")) return;
@@ -1071,6 +1264,15 @@ async function uploadSingleFileViaTrigger(page, triggerLocator, filePath, signal
       const isMaseQ = url.includes("maseQ") || postData.includes("maseQ");
       const text = await res.text().catch(() => "");
       if (!text) return;
+      if (!isMaseQ && url.includes("batchexecute")) {
+        const parsed = parseBatchExecuteResponse(text);
+        if (
+          parsed.frames.length > 0 &&
+          parsed.frames.every((f) => f.rpcId && AUXILIARY_RPCS.has(f.rpcId))
+        ) {
+          return;
+        }
+      }
       const extracted = extractGenerationMedia(text);
       for (const id of extracted.mediaIds || []) {
         const lower = String(id || "").trim().toLowerCase();
@@ -1093,25 +1295,17 @@ async function uploadSingleFileViaTrigger(page, triggerLocator, filePath, signal
       // non-fatal
     }
   };
-  page.on("response", onAnyUploadResponse);
 
-  const uploadRpcPromise = page
-    .waitForResponse(
-      (res) => {
-        if (res.request().method() !== "POST") return false;
-        const url = res.url();
-        const postData = res.request().postData() || "";
-        if (url.includes("uploadUserImage") || /\/upload(?:[/?#]|$)/i.test(url)) {
-          return true;
-        }
-        return (
-          url.includes("batchexecute") &&
-          (url.includes("maseQ") || postData.includes("maseQ"))
-        );
-      },
-      { timeout: 15000 }
-    )
-    .catch(() => null);
+  // Arm response listeners ONLY right before submitting the file, so drawer-opening asset-list RPCs
+  // cannot pollute uploadedMediaIds or prematurely consume uploadRpcPromise.
+  const armUploadCapture = () => {
+    if (uploadCaptureArmed) return;
+    uploadCaptureArmed = true;
+    page.on("response", onAnyUploadResponse);
+    uploadRpcPromise = page
+      .waitForResponse(isUploadRpcResponse, { timeout: UPLOAD_RPC_WAIT_TIMEOUT_MS })
+      .catch(() => null);
+  };
 
   const agreeBtnSelector =
     ".cdk-overlay-pane button:has-text('I agree'), .cdk-overlay-pane button:has-text('Agree'), .cdk-overlay-pane button:has-text('Continue')";
@@ -1131,6 +1325,10 @@ async function uploadSingleFileViaTrigger(page, triggerLocator, filePath, signal
       // Wait for drawer thumbnails to finish rendering before snapshotting historical assets
       const preDrawerItems = await snapshotStableDrawerAssets(page, 1800);
       hasPreUploadSnapshot = true;
+      beforeDrawerCount = preDrawerItems.length;
+      beforeUnloadedCount = preDrawerItems.filter(
+        (item) => !String(item?.normalizedKey || item?.src || "").trim()
+      ).length;
       beforeFirstKey = String(preDrawerItems[0]?.normalizedKey || preDrawerItems[0]?.src || "").trim();
       for (const item of preDrawerItems) {
         const key = item.normalizedKey || item.src;
@@ -1155,6 +1353,7 @@ async function uploadSingleFileViaTrigger(page, triggerLocator, filePath, signal
           uploadMenuBtn.click({ timeout: 2500 }).catch(() => {}),
         ]);
         if (chooser) {
+          armUploadCapture();
           await chooser.setFiles(filePath);
         } else {
           fileInput = page.locator("input[type='file']").first();
@@ -1164,9 +1363,11 @@ async function uploadSingleFileViaTrigger(page, triggerLocator, filePath, signal
               `点击 Upload 后未弹出文件选择器，无法上传: ${filePath}`
             );
           }
+          armUploadCapture();
           await fileInput.setInputFiles(filePath);
         }
       } else if ((await fileInput.count().catch(() => 0)) > 0) {
+        armUploadCapture();
         await fileInput.setInputFiles(filePath);
       } else {
         throw new FlowBrowserError(
@@ -1175,6 +1376,7 @@ async function uploadSingleFileViaTrigger(page, triggerLocator, filePath, signal
         );
       }
     } else if ((await fileInput.count().catch(() => 0)) > 0) {
+      armUploadCapture();
       await fileInput.setInputFiles(filePath);
     } else {
       throw new FlowBrowserError(
@@ -1190,14 +1392,14 @@ async function uploadSingleFileViaTrigger(page, triggerLocator, filePath, signal
       await page.waitForTimeout(400);
     }
 
-    // Race uploadRpcPromise against verified drawer/chip changes so a rotated RPC ID never stalls 15s
+    // Race uploadRpcPromise against verified drawer/chip changes so a rotated RPC ID never stalls
     let uploadRes = null;
     let rpcSettled = false;
     uploadRpcPromise.then((res) => {
       uploadRes = res;
       rpcSettled = true;
     });
-    const waitDeadline = Date.now() + 15000;
+    const waitDeadline = Date.now() + UPLOAD_RPC_WAIT_TIMEOUT_MS;
     while (!rpcSettled && Date.now() < waitDeadline && !signal?.aborted) {
       if ((await chipLocator.count().catch(() => 0)) > beforeChipCount) {
         break;
@@ -1248,47 +1450,29 @@ async function uploadSingleFileViaTrigger(page, triggerLocator, filePath, signal
 
     await page.waitForTimeout(700);
     if ((await chipLocator.count().catch(() => 0)) <= beforeChipCount) {
-      // Poll for the newly uploaded item in the drawer and match strictly via pickUploadedAssetCandidate
-      // (Priority 1: upload RPC mediaId/URL -> Priority 2: pre-upload diff -> Priority 3: non-historical active
-      //  -> Priority 4/5: newly-activated/promoted dedup -> Priority 6: post-wait unchanged dedup fallback).
+      // Poll for the newly uploaded item in the drawer (waiting up to 25s for 2K CDN thumbnails)
+      // and match strictly via pickUploadedAssetCandidate.
       // Never blindly click stale `.asset-item-active` or pre-selected `Add to prompt` BEFORE selecting `picked`!
-      const pollStart = Date.now();
-      const deadline = pollStart + 6000;
-      while (Date.now() < deadline && !signal?.aborted) {
-        const drawerItems = await snapshotDrawerAssetItems(page);
-        lastDrawerCount = drawerItems.length;
-        picked = pickUploadedAssetCandidate(drawerItems, {
-          beforeAssetKeys,
-          beforeActiveKeys,
-          beforeFirstKey,
-          hasPreUploadSnapshot,
-          uploadSucceeded,
-          allowDedupFallback: false,
-          uploadedMediaIds,
-          uploadedUrlKeys,
-        });
-        if (picked) break;
-        if (
-          uploadSucceeded &&
-          hasPreUploadSnapshot &&
-          beforeAssetKeys.size > 0 &&
-          drawerItems.length === beforeAssetKeys.size &&
-          Date.now() - pollStart >= 2500
-        ) {
-          picked = pickUploadedAssetCandidate(drawerItems, {
-            beforeAssetKeys,
-            beforeActiveKeys,
-            beforeFirstKey,
-            hasPreUploadSnapshot,
-            uploadSucceeded,
-            allowDedupFallback: true,
-            uploadedMediaIds,
-            uploadedUrlKeys,
-          });
-          if (picked) break;
-        }
-        await page.waitForTimeout(300);
-      }
+      const pollResult = await pollUploadedAssetCandidate({
+        snapshotDrawer: () => snapshotDrawerAssetItems(page),
+        waitFn: (ms) => page.waitForTimeout(ms),
+        timeoutMs: DRAWER_ASSET_POLL_TIMEOUT_MS,
+        pollIntervalMs: DRAWER_ASSET_POLL_INTERVAL_MS,
+        dedupFallbackAfterMs: DRAWER_DEDUP_FALLBACK_WAIT_MS,
+        signal,
+        beforeAssetKeys,
+        beforeActiveKeys,
+        beforeFirstKey,
+        beforeDrawerCount,
+        beforeUnloadedCount,
+        hasPreUploadSnapshot,
+        uploadSucceeded,
+        uploadedMediaIds,
+        uploadedUrlKeys,
+      });
+      lastDrawerCount = pollResult.lastDrawerCount;
+      lastUnloadedCount = pollResult.lastPendingPlaceholderCount;
+      picked = pollResult.picked;
       if (picked) {
         bindResult = await bindPickedAssetToPrompt(page, {
           picked,
@@ -1321,6 +1505,7 @@ async function uploadSingleFileViaTrigger(page, triggerLocator, filePath, signal
         bindMethod: bindResult?.method || "",
         beforeEmptyChipCount,
         afterEmptyChipCount,
+        unloadedCount: lastUnloadedCount,
       });
       throw new FlowBrowserError(
         "REFERENCE_ERROR",
@@ -1346,7 +1531,9 @@ async function uploadSingleFileViaTrigger(page, triggerLocator, filePath, signal
       }
     }
   } finally {
-    page.off("response", onAnyUploadResponse);
+    if (uploadCaptureArmed) {
+      page.off("response", onAnyUploadResponse);
+    }
   }
 }
 

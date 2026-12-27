@@ -768,6 +768,25 @@ export class FlowStore {
         hasVersionUpdate: Boolean(entry.hasVersionUpdate),
         hasCommitUpdate: Boolean(entry.hasCommitUpdate),
         hasBranchSwitch: Boolean(entry.hasBranchSwitch),
+        localAhead: Boolean(entry.localAhead),
+        updateStatus:
+          entry.updateStatus === "update_available" ||
+          entry.updateStatus === "ahead" ||
+          entry.updateStatus === "up_to_date"
+            ? entry.updateStatus
+            : entry.hasUpdate
+              ? "update_available"
+              : entry.localAhead
+                ? "ahead"
+                : "up_to_date",
+        aheadCount:
+          typeof entry.aheadCount === "number" && Number.isFinite(entry.aheadCount)
+            ? entry.aheadCount
+            : null,
+        behindCount:
+          typeof entry.behindCount === "number" && Number.isFinite(entry.behindCount)
+            ? entry.behindCount
+            : null,
         updateSource: String(entry.updateSource || "branch"),
         updateChannel: entry.updateChannel === "preview" ? "preview" : "stable",
         targetBranch: String(entry.targetBranch || ""),
