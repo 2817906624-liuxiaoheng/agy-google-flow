@@ -675,6 +675,13 @@ res = filt(raw_lines)
 assert res == ["torchsde", "torchao>=0.15.0", "comfy-aimdo>=0.1.0", "av>=17.1.0", "einops>=0.8.0"], f"Unexpected filtered reqs: {res}"
 res_bgm = filt(["transformers>=4.50.0", "transformers", "torchsde", "torch>=2.5.0"], preserve_bgm_transformers=True)
 assert res_bgm == ["transformers>=4.51.0,<4.58.0", "torchsde"], f"Unexpected bgm-safe filtered reqs: {res_bgm}"
+res_bgm_hf = filt(
+    ["transformers>=4.50.0", "huggingface-hub>=0.30.0", "huggingface_hub==2.8.0", "huggingface-hub", "torchsde", "torch>=2.5.0"],
+    preserve_bgm_transformers=True,
+)
+assert res_bgm_hf == ["transformers>=4.51.0,<4.58.0", "huggingface-hub>=0.34.0,<1.0", "torchsde"], f"Unexpected bgm-safe hf filtered reqs: {res_bgm_hf}"
+res_nobgm_hf = filt(["huggingface-hub>=0.30.0", "torchsde"], preserve_bgm_transformers=False)
+assert res_nobgm_hf == ["huggingface-hub>=0.30.0", "torchsde"], f"Unexpected non-bgm hf filtered reqs: {res_nobgm_hf}"
 
 # check_minimax_h3_hardware in cell 2
 chk = ns["check_minimax_h3_hardware"]
@@ -1201,24 +1208,123 @@ test("bgm_gen dual-engine (ACE-Step 1.5 + DiffRhythm 2) Cell 2/3 invariants, _DR
       cell2Src.includes("def ensure_acestep15_repo("),
     "Cell 2 must install pinned ACE-Step-1.5 with --no-deps --ignore-requires-python, diskcache, and full EnvCache checks"
   );
+  // Cell 2: ENV_DEP_MANIFEST["bgm_gen"] & pip_install & EnvCache & guardrail must pin huggingface_hub>=0.34.0,<1.0 and explicit einx/torch-einops-utils
+  const envManifestBgmMatch = cell2Src.match(/ENV_DEP_MANIFEST[\s\S]{0,600}"bgm_gen"\s*:\s*\[[\s\S]*?\n\s*\],/);
+  assert.ok(envManifestBgmMatch, 'ENV_DEP_MANIFEST["bgm_gen"] block missing');
+  assert.ok(
+    envManifestBgmMatch[0].includes('"huggingface_hub>=0.34.0,<1.0"') &&
+      envManifestBgmMatch[0].includes('"einx>=0.3.0"') &&
+      envManifestBgmMatch[0].includes('"torch-einops-utils>=0.1.42"'),
+    'ENV_DEP_MANIFEST["bgm_gen"] must pin huggingface_hub>=0.34.0,<1.0, einx>=0.3.0, and torch-einops-utils>=0.1.42'
+  );
+  assert.ok(
+    cell2Src.includes('_HF_HUB_SPEC = "huggingface_hub>=0.34.0,<1.0" if _BGM_ACTIVE else "huggingface_hub"') &&
+      cell2Src.includes('_hf_parts >= (1, 0)') &&
+      cell2Src.includes('["transformers>=4.51.0,<4.58.0", "huggingface-hub>=0.34.0,<1.0"]') &&
+      cell2Src.includes('"einx", "torch_einops_utils"') &&
+      cell2Src.includes('sys.modules.pop(_mname, None)') &&
+      cell2Src.includes('_evict_prefixes = ('),
+    "Cell 2 must guard huggingface_hub<1.0, check einx/torch_einops_utils in EnvCache, and evict sys.modules on EnvCache fallback"
+  );
 
-  // Cell 3: DiffRhythm 2 isolated venv + transformers==4.47.1 + inflect/PyYAML/onnx/--no-upgrade + self-check + espeak guard + process group timeout
+  // AST-extracted real Python behavior test for _prune_conflicting_target_packages
+  const prunePyTest = `
+import ast, re, shutil, sys, tempfile
+from pathlib import Path
+
+src = sys.stdin.read()
+tree = ast.parse(src)
+ns = {"Path": Path, "re": re, "shutil": shutil}
+for node in tree.body:
+    if isinstance(node, ast.FunctionDef) and node.name == "_prune_conflicting_target_packages":
+        mod = ast.Module(body=[node], type_ignores=[])
+        exec(compile(mod, "<cell2_prune>", "exec"), ns)
+
+assert "_prune_conflicting_target_packages" in ns, "_prune_conflicting_target_packages not found in cell-2-setup"
+prune_fn = ns["_prune_conflicting_target_packages"]
+
+must_delete = [
+    "torch",
+    "torch-2.10.0.dist-info",
+    "torch-2.10.0+cu128.dist-info",
+    "torch.libs",
+    "torchvision",
+    "torchaudio-2.10.0.dist-info",
+    "functorch",
+    "torchgen",
+    "nvidia",
+    "nvidia_cublas_cu12-12.1.dist-info",
+    "triton-3.0.dist-info",
+]
+must_keep = [
+    "torch_einops_utils",
+    "torch_einops_utils-0.1.42.dist-info",
+    "torch-einops-utils-0.1.42.dist-info",
+    "torchsde",
+    "torchsde-0.2.6.dist-info",
+    "torchao",
+    "torchdiffeq",
+    "vector_quantize_pytorch",
+]
+
+with tempfile.TemporaryDirectory() as td:
+    root = Path(td)
+    for name in must_delete + must_keep:
+        d = root / name
+        d.mkdir(parents=True, exist_ok=True)
+        (d / "__init__.py").write_text("# stub\\n", encoding="utf-8")
+
+    prune_fn(root)
+
+    for name in must_delete:
+        assert not (root / name).exists(), f"Conflicting system package should have been pruned: {name}"
+    for name in must_keep:
+        assert (root / name).is_dir(), f"Third-party package must NOT be pruned: {name}"
+
+print("PRUNE_TARGET_OK")
+`;
+  let pruneOut = "";
+  let pruneErr = null;
+  for (const pyBin of ["python3", "python"]) {
+    try {
+      pruneOut = execFileSync(pyBin, ["-c", prunePyTest], { input: cell2Src, encoding: "utf8" }).trim();
+      pruneErr = null;
+      break;
+    } catch (err) {
+      pruneErr = err;
+    }
+  }
+  if (pruneErr) throw pruneErr;
+  assert.ok(pruneOut.endsWith("PRUNE_TARGET_OK"), `Unexpected prune test output: ${pruneOut}`);
+
+  // Cell 3: DiffRhythm 2 isolated venv + transformers==4.47.1 + huggingface-hub==0.31.1 + full deps + g2p self-check + espeak guard + process group timeout
   assert.ok(
     cell3Src.includes("dr2_venv") &&
       cell3Src.includes("DIFFRHYTHM2_COMMIT") &&
       cell3Src.includes('"transformers==4.47.1"') &&
+      cell3Src.includes('"huggingface-hub==0.31.1"') &&
+      cell3Src.includes('"numpy<2"') &&
+      cell3Src.includes('"scipy"') &&
+      cell3Src.includes('"tqdm"') &&
+      cell3Src.includes('"Jinja2"') &&
+      cell3Src.includes('"pyparsing"') &&
       cell3Src.includes('"inflect"') &&
       cell3Src.includes('"PyYAML"') &&
       cell3Src.includes('"onnx"') &&
       cell3Src.includes('"--no-upgrade"') &&
-      cell3Src.includes("import torch, transformers, muq, inflect, phonemizer, yaml") &&
+      cell3Src.includes("ready:{DIFFRHYTHM2_COMMIT}:hf0311") &&
+      cell3Src.includes("ready_marker.unlink(missing_ok=True)") &&
+      cell3Src.includes("import numpy, torch, transformers, huggingface_hub, muq, inflect, phonemizer, yaml, onnx;") &&
+      cell3Src.includes("from g2p.g2p_generation import chn_eng_g2p;") &&
+      cell3Src.includes("assert transformers.__version__ == '4.47.1'") &&
+      cell3Src.includes("assert int(numpy.__version__.split('.')[0]) < 2") &&
       cell3Src.includes("PHONEMIZER_ESPEAK_LIBRARY") &&
       cell3Src.includes("dr2_inf.lrc_tokenizer = lrc_tokenizer") &&
       cell3Src.includes('mulan.to("cpu")') &&
       cell3Src.includes("start_new_session") &&
       cell3Src.includes("killpg") &&
       cell3Src.includes("timeout_sec"),
-    "Cell 3 must isolate DiffRhythm 2 with full deps, --no-upgrade, CUDA/import self-check, lrc_tokenizer binding, mulan CPU offload, and killpg timeout"
+    "Cell 3 must isolate DiffRhythm 2 with huggingface-hub==0.31.1, full deps, --no-upgrade, versioned .dr2_ready, g2p/CUDA self-check, lrc_tokenizer binding, mulan CPU offload, and killpg timeout"
   );
 
   // Cell 3: handle_motion_transfer defaults engine to minimax_h3
@@ -1712,6 +1818,105 @@ with tempfile.TemporaryDirectory() as td:
         except RuntimeError as exc:
             empty_err = "为空" in str(exc)
         assert empty_err, "Empty ref_audio must raise clear RuntimeError"
+
+        # Case D: Japanese kana / Korean hangul & unknown-language lyrics fallback via g2p.g2p_generation.text_tokenizer.tokenize(..., "auto")
+        auto_tok_calls = []
+        orig_tok_calls = []
+
+        class _FakeTextTokenizer:
+            def tokenize(self, raw_text, norm_text, lang):
+                auto_tok_calls.append((raw_text, lang))
+                return (f"auto:{raw_text}", [77, 88])
+
+        fake_g2p = types.ModuleType("g2p")
+        fake_g2p_gen = types.ModuleType("g2p.g2p_generation")
+        fake_g2p_gen.text_tokenizer = _FakeTextTokenizer()
+        fake_g2p.g2p_generation = fake_g2p_gen
+
+        class _FakeLrcTokenizer:
+            def tokenizer(self, line):
+                orig_tok_calls.append(line)
+                if any(ch in line for ch in ("の", "へ", "빛", "é", "'")):
+                    raise ValueError("Unknown language: other")
+                return (f"orig:{line}", [11, 22])
+
+        saved_g2p = {k: sys.modules.get(k) for k in ("g2p", "g2p.g2p_generation")}
+        orig_prepare = fake_inf.prepare_model
+        orig_parse = fake_inf.parse_lyrics
+        sys.modules["g2p"] = fake_g2p
+        sys.modules["g2p.g2p_generation"] = fake_g2p_gen
+        try:
+            fake_inf.prepare_model = lambda repo, device: (_FakeDiT(), _FakeMulan(), _FakeLrcTokenizer(), _FakeDecoder())
+            def _parse_lyrics_via_tok(txt):
+                out_tokens = []
+                for ln in txt.splitlines():
+                    ln = ln.strip()
+                    if not ln or ln.startswith("["):
+                        continue
+                    _ph, toks = fake_inf.lrc_tokenizer.tokenizer(ln)
+                    out_tokens.append(toks)
+                return out_tokens
+            fake_inf.parse_lyrics = _parse_lyrics_via_tok
+
+            req_d = td_p / "req_d.json"
+            out_d = td_p / "out_d.wav"
+            meta_d = td_p / "meta_d.json"
+            req_d.write_text(json.dumps({
+                "lyrics": "[start]\\n[verse]\\n光の中へ 君と歩く\\n빛 속으로 달려가\\nHello neon night\\nC'est la vie\\n[end]",
+                "style_text": "j-pop anime rock",
+                "ref_audio": "",
+                "duration_sec": 10.0,
+                "steps": 8,
+                "seed": 99,
+                "out_wav": str(out_d),
+                "meta_out": str(meta_d),
+            }), encoding="utf-8")
+            sys.argv = [str(runner_file), str(req_d)]
+            exec(compile(runner_file.read_text(encoding="utf-8"), str(runner_file), "exec"), {"__name__": "__main__"})
+
+            assert ("光の中へ 君と歩く", "auto") in auto_tok_calls, f"Japanese line must route to auto tokenizer: {auto_tok_calls}"
+            assert ("빛 속으로 달려가", "auto") in auto_tok_calls, f"Korean line must route to auto tokenizer: {auto_tok_calls}"
+            assert ("C'est la vie", "auto") in auto_tok_calls, f"Failed non-zh/en line must fall back to auto tokenizer: {auto_tok_calls}"
+            assert "Hello neon night" in orig_tok_calls, f"English line should use original tokenizer: {orig_tok_calls}"
+            assert "光の中へ 君と歩く" not in orig_tok_calls, f"Japanese kana line should bypass failing orig_tok: {orig_tok_calls}"
+            assert events["sample_text_vals"] == [[77, 88, 77, 88, 11, 22, 77, 88]], f"Unexpected multilingual tokens: {events['sample_text_vals']}"
+            assert out_d.is_file()
+
+            # Case D-2: When auto tokenizer raises real error (e.g. pyopenjtalk missing) AND fallback also fails, surface root _auto_exc
+            class _BrokenTextTokenizer:
+                def tokenize(self, raw_text, norm_text, lang):
+                    raise RuntimeError("pyopenjtalk dictionary missing")
+            fake_g2p_gen.text_tokenizer = _BrokenTextTokenizer()
+            req_d2 = td_p / "req_d2.json"
+            req_d2.write_text(json.dumps({
+                "lyrics": "[start]\\n[verse]\\n光の中へ\\n[end]",
+                "style_text": "j-pop",
+                "ref_audio": "",
+                "duration_sec": 10.0,
+                "steps": 8,
+                "seed": 99,
+                "out_wav": str(td_p / "out_d2.wav"),
+                "meta_out": str(td_p / "meta_d2.json"),
+            }), encoding="utf-8")
+            sys.argv = [str(runner_file), str(req_d2)]
+            caught_msg = ""
+            caught_cause = None
+            try:
+                exec(compile(runner_file.read_text(encoding="utf-8"), str(runner_file), "exec"), {"__name__": "__main__"})
+            except RuntimeError as exc:
+                caught_msg = str(exc)
+                caught_cause = exc.__cause__
+            assert "auto tokenizer failed (pyopenjtalk dictionary missing)" in caught_msg, f"Root cause masked: {caught_msg!r}"
+            assert "Unknown language: other" in caught_msg, f"Fallback error missing: {caught_msg!r}"
+            assert isinstance(caught_cause, RuntimeError) and "pyopenjtalk" in str(caught_cause)
+        finally:
+            fake_inf.prepare_model = orig_prepare
+            fake_inf.parse_lyrics = orig_parse
+            for k, v in saved_g2p.items():
+                if v is None:
+                    sys.modules.pop(k, None)
+                else:
+                    sys.modules[k] = v
     finally:
         sys.argv = orig_argv
         subprocess.run = orig_subproc_run
