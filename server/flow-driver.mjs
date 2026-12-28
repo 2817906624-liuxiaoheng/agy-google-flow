@@ -662,6 +662,7 @@ export function pickUploadedAssetCandidate(
     hasPreUploadSnapshot = false,
     uploadSucceeded = false,
     allowDedupFallback = false,
+    requireUploadMatch = false,
     uploadedMediaIds = null,
     uploadedUrlKeys = null,
   } = {}
@@ -692,6 +693,8 @@ export function pickUploadedAssetCandidate(
       return { ...byRpc, matchReason: "upload_rpc" };
     }
   }
+
+  if (requireUploadMatch) return null;
 
   // Priority 2: Newly appeared asset item not present in the pre-upload drawer snapshot.
   // NOTE: In a brand-new empty project, beforeSet.size === 0 is a valid snapshot when hasPreUploadSnapshot is true!
@@ -762,6 +765,7 @@ export function verifyBoundPromptImages(
     uploadedMediaIds = null,
     uploadedUrlKeys = null,
     expectedAssetKey = "",
+    requireUploadMatch = false,
   } = {}
 ) {
   const beforePromptSet =
@@ -790,6 +794,10 @@ export function verifyBoundPromptImages(
     if (matchedRpc) {
       return { ok: true, reason: "matched_upload_rpc", boundImg: img };
     }
+  }
+
+  if (requireUploadMatch) {
+    return { ok: false, reason: "upload_identity_mismatch", boundImg: addedImgs[0] };
   }
 
   const expectedKey = String(expectedAssetKey || "").trim();
@@ -830,6 +838,28 @@ async function snapshotPromptBoxImages(page) {
       normalizedKey: normalizeMediaUrlForSyncKey(item.src),
       mediaIds: extractNormalizedUuids(item.src),
     }));
+}
+
+async function identifyImagesFromGallery(page, images) {
+  const galleryImages = await page
+    .locator("flow-image-tile img[data-media-id]")
+    .evaluateAll((tiles) => tiles.map((img) => ({
+      id: img.getAttribute("data-media-id"),
+      src: img.currentSrc || img.src,
+    })))
+    .catch(() => []);
+  const idsByUrl = new Map();
+  for (const { id, src } of galleryImages) {
+    if (!id || !src) continue;
+    const key = normalizeMediaUrlForSyncKey(src);
+    const ids = idsByUrl.get(key) || [];
+    ids.push(id);
+    idsByUrl.set(key, ids);
+  }
+  return images.map((image) => ({
+    ...image,
+    mediaIds: [...image.mediaIds, ...(idsByUrl.get(image.normalizedKey) || [])],
+  }));
 }
 
 async function snapshotStableDrawerAssets(page, maxWaitMs = 1800) {
@@ -1040,7 +1070,9 @@ export async function bindPickedAssetToPrompt(
   };
 }
 
-async function uploadSingleFileViaTrigger(page, triggerLocator, filePath, signal) {
+async function uploadSingleFileViaTrigger(
+  page, triggerLocator, filePath, signal, { verifyImageIdentity = false } = {}
+) {
   assertNotAborted(signal);
 
   const chipLocator = page.locator(PROMPT_CHIP_SELECTOR);
@@ -1199,6 +1231,10 @@ async function uploadSingleFileViaTrigger(page, triggerLocator, filePath, signal
     });
     const waitDeadline = Date.now() + 15000;
     while (!rpcSettled && Date.now() < waitDeadline && !signal?.aborted) {
+      if (verifyImageIdentity) {
+        await page.waitForTimeout(250);
+        continue;
+      }
       if ((await chipLocator.count().catch(() => 0)) > beforeChipCount) {
         break;
       }
@@ -1223,6 +1259,8 @@ async function uploadSingleFileViaTrigger(page, triggerLocator, filePath, signal
         `参考图上传 RPC 返回 HTTP ${uploadRes.status()}`
       );
     }
+    const confirmedUploadIds = new Set();
+    const confirmedUploadUrls = new Set();
     if (uploadRes) {
       const uploadText = await uploadRes.text().catch(() => "");
       if (uploadText) {
@@ -1238,6 +1276,20 @@ async function uploadSingleFileViaTrigger(page, triggerLocator, filePath, signal
         for (const uid of extractNormalizedUuids(uploadText)) {
           uploadedMediaIds.add(uid);
         }
+        if (verifyImageIdentity) {
+          const url = new URL(uploadRes.url());
+          const uploadData = url.pathname.endsWith("/batchexecute")
+            ? parseBatchExecuteResponse(uploadText).byRpcId.maseQ?.data
+            : await uploadRes.json().catch(() => null);
+          const confirmed = extractGenerationMedia(uploadData);
+          const projectId = extractUuidFromText(page.url())?.toLowerCase();
+          for (const id of normalizeIdSet(confirmed.mediaIds)) {
+            if (id !== projectId) confirmedUploadIds.add(id);
+          }
+          for (const source of confirmed.urls) {
+            confirmedUploadUrls.add(normalizeMediaUrlForSyncKey(source));
+          }
+        }
       }
     }
 
@@ -1245,6 +1297,14 @@ async function uploadSingleFileViaTrigger(page, triggerLocator, filePath, signal
       Boolean(uploadRes && uploadRes.ok()) ||
       uploadedMediaIds.size > 0 ||
       uploadedUrlKeys.size > 0;
+
+    // A highlighted drawer item may belong to the previous generation.
+    const requireUploadMatch = confirmedUploadIds.size > 0 || confirmedUploadUrls.size > 0;
+    const uploadIdentity = {
+      requireUploadMatch,
+      uploadedMediaIds: requireUploadMatch ? confirmedUploadIds : uploadedMediaIds,
+      uploadedUrlKeys: requireUploadMatch ? confirmedUploadUrls : uploadedUrlKeys,
+    };
 
     await page.waitForTimeout(700);
     if ((await chipLocator.count().catch(() => 0)) <= beforeChipCount) {
@@ -1254,8 +1314,12 @@ async function uploadSingleFileViaTrigger(page, triggerLocator, filePath, signal
       // Never blindly click stale `.asset-item-active` or pre-selected `Add to prompt` BEFORE selecting `picked`!
       const pollStart = Date.now();
       const deadline = pollStart + 6000;
+      let reopenedDrawer = false;
       while (Date.now() < deadline && !signal?.aborted) {
-        const drawerItems = await snapshotDrawerAssetItems(page);
+        const drawerSnapshot = await snapshotDrawerAssetItems(page);
+        const drawerItems = requireUploadMatch
+          ? await identifyImagesFromGallery(page, drawerSnapshot)
+          : drawerSnapshot;
         lastDrawerCount = drawerItems.length;
         picked = pickUploadedAssetCandidate(drawerItems, {
           beforeAssetKeys,
@@ -1264,11 +1328,21 @@ async function uploadSingleFileViaTrigger(page, triggerLocator, filePath, signal
           hasPreUploadSnapshot,
           uploadSucceeded,
           allowDedupFallback: false,
-          uploadedMediaIds,
-          uploadedUrlKeys,
+          ...uploadIdentity,
         });
         if (picked) break;
+
+        if (requireUploadMatch && !reopenedDrawer) {
+          // The open drawer can retain its pre-upload asset list.
+          reopenedDrawer = true;
+          await page.keyboard.press("Escape").catch(() => {});
+          await triggerLocator.click({ timeout: 2500 }).catch(() => {});
+          await page.waitForTimeout(300);
+          continue;
+        }
+
         if (
+          !requireUploadMatch &&
           uploadSucceeded &&
           hasPreUploadSnapshot &&
           beforeAssetKeys.size > 0 &&
@@ -1329,19 +1403,21 @@ async function uploadSingleFileViaTrigger(page, triggerLocator, filePath, signal
     }
 
     // Verify that the newly bound <img> inside flow-prompt-box is NOT a stale historical drawer asset
-    const afterPromptImgs = await snapshotPromptBoxImages(page);
-    if (afterPromptImgs.length > beforePromptImgs.length) {
+    const promptSnapshot = await snapshotPromptBoxImages(page);
+    const afterPromptImgs = requireUploadMatch
+      ? await identifyImagesFromGallery(page, promptSnapshot)
+      : promptSnapshot;
+    if (requireUploadMatch || afterPromptImgs.length > beforePromptImgs.length) {
       const check = verifyBoundPromptImages(beforePromptImgKeys, afterPromptImgs, {
         beforeAssetKeys,
-        uploadedMediaIds,
-        uploadedUrlKeys,
+        ...uploadIdentity,
         expectedAssetKey: picked?.normalizedKey || picked?.src || "",
       });
-      if (!check.ok && check.reason === "stale_historical_asset") {
+      if (!check.ok && (requireUploadMatch || check.reason === "stale_historical_asset")) {
         await clearStalePromptAttachments(page);
         throw new FlowBrowserError(
           "REFERENCE_ERROR",
-          `检测到提示框误绑定了历史素材而非本次上传的参考图，已中止提交以防串图: ${path.basename(filePath)}`
+          `无法确认提示框中绑定的是本次上传的参考图，已中止提交以防串图: ${path.basename(filePath)}`
         );
       }
     }
@@ -1400,7 +1476,9 @@ async function uploadReferenceFiles(
       )
       .first();
     for (const filePath of referenceImagePaths) {
-      await uploadSingleFileViaTrigger(page, addBtn, filePath, signal);
+      await uploadSingleFileViaTrigger(page, addBtn, filePath, signal, {
+        verifyImageIdentity: mode === "image",
+      });
     }
   }
 
