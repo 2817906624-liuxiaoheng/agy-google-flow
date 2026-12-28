@@ -8,7 +8,7 @@
     <a href="./README.md">English</a> · <strong>简体中文</strong>
   </p>
   <p>
-    <img src="https://img.shields.io/badge/version-1.3.0-18181b?style=flat-square" alt="Version 1.3.0" />
+    <img src="https://img.shields.io/badge/version-1.4.0-18181b?style=flat-square" alt="Version 1.4.0" />
     <img src="https://img.shields.io/badge/node-%3E%3D18-3b82f6?style=flat-square" alt="Node.js >= 18" />
     <img src="https://img.shields.io/badge/Antigravity-MCP%20App%20Plugin-10b981?style=flat-square" alt="Antigravity Plugin" />
     <img src="https://img.shields.io/badge/Colab%20GPU-G4%20%7C%20A100%20%7C%20L4%20%7C%20T4-f59e0b?style=flat-square" alt="Colab GPU Worker" />
@@ -55,7 +55,18 @@
 
 ---
 
-## v1.3.0 核心新特性
+## v1.4.0 核心新特性
+
+### 双轨连续性 AI 导演、粗剪锁种精渲与纯本机 FFmpeg 后期母带
+- **18 种强类型节点 · 5 色端口 · 7 套内置预设**：在零新增 GPU 成本前提下全面升级 AI 导演（`flow-director` + 导演弹窗）与 `video_concat` 后期母带链路：
+  - **同族同构双轨制片架构**：严禁单条工作流混装两套 33B DiT，按片型自动锁定同族轨道——**轨道 A（关键帧先行 `FL2VA`，`i2v`/`flf2v`）** 先由 `Nano Banana 3` 出逐镜 2K 关键帧确认构图，连续动作经 `frame_extract(last) → startFrame` 无缝接力并解锁 `turbo_8` (768p) 精渲，同时新增内置预设 **`preset_minimax_h3_keyframe_drama`**；**轨道 B（多图参考 + 音色锁 `Ref2VA`，`r2v`）** 默认直连 `h3_clip_1.audio (.flac) → h3_clip_i.refAudio` 锁定跨段声线。
+  - **真随机种子回传与「粗剪抽卡 → 锁种精渲」两阶段闭环**：Colab `seed: null` 改为真随机生成并回传 `outputs.seed`（`MiniMaxH3VideoNode` 新增一键「锁定上次种子」）；先以 `480p + turbo_4` 低成本抽表演，挑中后经 `flow_patch_workflow` 锁种升级 `768p + turbo_8` / `576p + latentUpscale` / `native_20`，上游 2K 资产与 BGM 100% 吃缓存跳过。
+  - **纯本机 FFmpeg 后期母带与字幕硬烧（`video_concat`，零 GPU 成本）**：内置单段 **EBU R128 响度均衡**（`loudnessNormalize`）、对白自动 **BGM 侧链压低避让**（`bgmDucking` + `alimiter` 防爆音）与 **`.srt`/`.ass` / 内联 SRT 字幕烧录**（`subtitlePath` / `subtitleText`，自动规范 ASS 样式与 CJK 字体回退），未启用时保持无损 `-c copy` 极速路径与旧缓存指纹 100% 兼容。
+  - **AI 导演弹窗极简增强**：新增「**关键帧先行**」（`FL2VA`）与「**烧录字幕**」（`SRT/ASS`）勾选框，一键下发结构化导演指令。
+
+---
+
+## v1.3.0 架构特性回顾
 
 ### MiniMax-H3 首选默认视频与动作复刻 + 双引擎 AI 配乐（ACE-Step 1.5 & DiffRhythm 2）
 - **18 种强类型节点 · 5 色端口 · 6 套内置预设**：确立 **MiniMax-H3** 为视频生成（`minimax_h3_video` 置顶视频区首位、`preset_minimax_h3_r2v` 置顶预设首位）与动作复刻（`motion_transfer` 默认 `engine: "minimax_h3"`）的默认首选引擎，同时升级 `bgm_gen` 为双引擎配乐节点：
@@ -207,7 +218,7 @@ Google Flow 项目页会加载 `www.google.com/recaptcha/enterprise.js`。代理
 
 ```text
 agy-google-flow/
-├── plugin.json                     # Antigravity 插件清单 (v1.3.0)
+├── plugin.json                     # Antigravity 插件清单 (v1.4.0)
 ├── mcp_config.json                 # 双 stdio MCP 服务（studio + 纯 Node.js colab）
 ├── assets/                         # 图标与工作台截图
 ├── colab/
@@ -232,7 +243,7 @@ agy-google-flow/
 │   ├── flow-driver.mjs             # Composer 自动化（生图/生视频/首尾帧/参考素材/配乐）
 │   ├── job-runner.mjs              # FIFO 串行任务队列与可配冷却间隔
 │   ├── workflow-schemas.mjs        # 18 节点、5 端口类型的 Zod 校验与 DAG 验证
-│   ├── workflow-presets.mjs        # 6 套内置创意工作流预设
+│   ├── workflow-presets.mjs        # 7 套内置创意工作流预设
 │   ├── workflow-layout.mjs         # 无碰撞分层 DAG 自动排版引擎
 │   ├── workflow-store.mjs          # 工作流/运行历史持久化、原子补丁与脱敏导入导出
 │   ├── workflow-runner.mjs         # DAG 执行引擎、跨运行缓存、分段动作复刻与 waiting_worker

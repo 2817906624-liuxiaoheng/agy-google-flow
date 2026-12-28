@@ -29,6 +29,8 @@ export interface AiDirectorRequest {
   durationSec: number; // 5 | 10 | 15 | 20
   audioLang: DirectorAudioLang;
   upscale: boolean;
+  keyframeFirst: boolean;
+  burnSubtitles: boolean;
 }
 
 export interface AiDirectorModalProps {
@@ -255,6 +257,8 @@ export function buildAiDirectorMessage(
         durationLine,
         `Dialogue & Audio: ${audioLabel} (${req.audioLang})`,
         `1080p Upscale: ${req.upscale ? "Yes (video_upscale)" : "No"}`,
+        `Keyframe First: ${req.keyframeFirst ? "Yes (FL2VA)" : "No"}`,
+        `Burn Subtitles: ${req.burnSubtitles ? "Yes (SRT/ASS)" : "No"}`,
       ]
     : [
         "[google-flow-action:director]",
@@ -264,6 +268,8 @@ export function buildAiDirectorMessage(
         durationLine,
         `对白与音频: ${audioLabel} (${req.audioLang})`,
         `1080p 超分: ${req.upscale ? "是 (video_upscale)" : "否"}`,
+        `关键帧先行: ${req.keyframeFirst ? "是 (FL2VA)" : "否"}`,
+        `烧录字幕: ${req.burnSubtitles ? "是 (SRT/ASS)" : "否"}`,
       ];
 
   return lines.join("\n");
@@ -287,6 +293,8 @@ export const AiDirectorModal: React.FC<AiDirectorModalProps> = ({
   const [audioLang, setAudioLang] = React.useState<DirectorAudioLang>("ja");
   const [audioTouched, setAudioTouched] = React.useState(false);
   const [upscale, setUpscale] = React.useState(false);
+  const [keyframeFirst, setKeyframeFirst] = React.useState(false);
+  const [burnSubtitles, setBurnSubtitles] = React.useState(false);
   const [localBusy, setLocalBusy] = React.useState(false);
   const busyRef = React.useRef(false);
   const ideaRef = React.useRef<HTMLTextAreaElement | null>(null);
@@ -336,6 +344,8 @@ export const AiDirectorModal: React.FC<AiDirectorModalProps> = ({
         durationSec,
         audioLang,
         upscale,
+        keyframeFirst,
+        burnSubtitles,
       });
       if (ok) {
         onClose();
@@ -348,9 +358,11 @@ export const AiDirectorModal: React.FC<AiDirectorModalProps> = ({
     }
   }, [
     audioLang,
+    burnSubtitles,
     durationSec,
     externalBusy,
     idea,
+    keyframeFirst,
     onClose,
     onSubmit,
     projectType,
@@ -580,6 +592,26 @@ export const AiDirectorModal: React.FC<AiDirectorModalProps> = ({
               onChange={(e) => setUpscale(e.target.checked)}
             />
             <span>{t("aiDirectorUpscaleLabel")}</span>
+          </label>
+          <label className="ai-director-checkbox" htmlFor="ai-director-keyframe-first">
+            <input
+              id="ai-director-keyframe-first"
+              type="checkbox"
+              checked={keyframeFirst}
+              disabled={isBusy}
+              onChange={(e) => setKeyframeFirst(e.target.checked)}
+            />
+            <span>{t("aiDirectorKeyframeFirstLabel")}</span>
+          </label>
+          <label className="ai-director-checkbox" htmlFor="ai-director-burn-subtitles">
+            <input
+              id="ai-director-burn-subtitles"
+              type="checkbox"
+              checked={burnSubtitles}
+              disabled={isBusy}
+              onChange={(e) => setBurnSubtitles(e.target.checked)}
+            />
+            <span>{t("aiDirectorBurnSubtitlesLabel")}</span>
           </label>
         </div>
       </div>

@@ -2656,6 +2656,17 @@ test("Google Flow Studio Workflow Canvas UI acceptance suite", async (t) => {
     const upscaleLabelZh =
       (await frame.locator('label[for="ai-director-upscale"]').textContent())?.trim() || "";
     assert.equal(upscaleLabelZh, "成片超分至 1080p", "Upscale checkbox label in zh must omit parenthetical node name");
+    const keyframeLabelZh =
+      (await frame.locator('label[for="ai-director-keyframe-first"]').textContent())?.trim() || "";
+    const subtitleLabelZh =
+      (await frame.locator('label[for="ai-director-burn-subtitles"]').textContent())?.trim() || "";
+    assert.equal(keyframeLabelZh, "关键帧先行", "Keyframe First checkbox label in zh must be crisp without parentheses or middle dots");
+    assert.equal(subtitleLabelZh, "烧录字幕", "Burn Subtitles checkbox label in zh must be crisp without parentheses or middle dots");
+    for (const lbl of [upscaleLabelZh, keyframeLabelZh, subtitleLabelZh]) {
+      assert.ok(!/[·()（）]/.test(lbl), `Checkbox label must not contain middle dot or parentheses: ${lbl}`);
+    }
+    assert.equal(await frame.locator("#ai-director-keyframe-first").isChecked(), false);
+    assert.equal(await frame.locator("#ai-director-burn-subtitles").isChecked(), false);
     assert.equal(
       await frame.locator("#ai-director-include-canvas").count(),
       0,
@@ -2688,10 +2699,12 @@ test("Google Flow Studio Workflow Canvas UI acceptance suite", async (t) => {
     await frame.locator('#ai-director-modal [data-director-starter="0"]').click();
     assert.equal(await frame.locator("#ai-director-idea").inputValue(), starter0Text);
 
-    // Explicitly select duration 15, audio ja, check upscale
+    // Explicitly select duration 15, audio ja, check upscale, keyframe-first, burn-subtitles
     await frame.locator('#ai-director-modal [data-director-duration="15"]').click();
     await frame.locator('#ai-director-modal [data-director-audio="ja"]').click();
     await frame.locator("#ai-director-upscale").check();
+    await frame.locator("#ai-director-keyframe-first").check();
+    await frame.locator("#ai-director-burn-subtitles").check();
 
     // Clear recorded MCP calls and submit
     await page.evaluate(() => {
@@ -2717,6 +2730,8 @@ test("Google Flow Studio Workflow Canvas UI acceptance suite", async (t) => {
     assert.ok(sentText1.includes("3×5s"), "Message must include 3×5s single-window split");
     assert.ok(sentText1.includes("ja"), "Message must include audio ja");
     assert.ok(sentText1.includes("video_upscale"), "Message must include upscale flag");
+    assert.ok(sentText1.includes("关键帧先行: 是 (FL2VA)"), `Message must include Keyframe First ZH flag, got: ${sentText1}`);
+    assert.ok(sentText1.includes("烧录字幕: 是 (SRT/ASS)"), `Message must include Burn Subtitles ZH flag, got: ${sentText1}`);
     assert.ok(!sentText1.includes("Live Workflow Canvas Context"), "Director modal must start fresh without canvas context");
 
     // 3. P1-2 & P0-2 & Ctrl+Enter & failed ui/message handling + English clean labels check
@@ -2751,13 +2766,32 @@ test("Google Flow Studio Workflow Canvas UI acceptance suite", async (t) => {
       "2D Hand-Drawn Anime",
       "2D anime style chip in en must be clean '2D Hand-Drawn Anime' without parentheses"
     );
+    const upscaleLabelEn =
+      (await frame.locator('label[for="ai-director-upscale"]').textContent())?.trim() || "";
+    const keyframeLabelEn =
+      (await frame.locator('label[for="ai-director-keyframe-first"]').textContent())?.trim() || "";
+    const subtitleLabelEn =
+      (await frame.locator('label[for="ai-director-burn-subtitles"]').textContent())?.trim() || "";
     assert.equal(
-      (await frame.locator('label[for="ai-director-upscale"]').textContent())?.trim(),
+      upscaleLabelEn,
       "Upscale final cut to 1080p",
       "Upscale checkbox label in en must omit parenthetical node name"
     );
+    assert.equal(
+      keyframeLabelEn,
+      "Keyframe First",
+      "Keyframe First checkbox label in en must be crisp without parentheses or middle dots"
+    );
+    assert.equal(
+      subtitleLabelEn,
+      "Burn Subtitles",
+      "Burn Subtitles checkbox label in en must be crisp without parentheses or middle dots"
+    );
+    for (const lbl of [upscaleLabelEn, keyframeLabelEn, subtitleLabelEn]) {
+      assert.ok(!/[·()（）]/.test(lbl), `EN checkbox label must not contain middle dot or parentheses: ${lbl}`);
+    }
 
-    // Select 5s duration in English -> verify Ctrl+Enter submits and formats "single 5s window"
+    // Select 5s duration in English -> verify Ctrl+Enter submits and formats "single 5s window" + checked v1.4 options
     await frame.locator('#ai-director-modal [data-director-duration="5"]').click();
     await page.evaluate(() => {
       window.__mcpCalls = [];
@@ -2774,6 +2808,14 @@ test("Google Flow Studio Workflow Canvas UI acceptance suite", async (t) => {
     assert.ok(
       sentText5sEn.includes("Target Duration: 5s (single 5s window)"),
       `5s EN format mismatch, got: ${sentText5sEn}`
+    );
+    assert.ok(
+      sentText5sEn.includes("Keyframe First: Yes (FL2VA)"),
+      `EN message must include Keyframe First: Yes (FL2VA), got: ${sentText5sEn}`
+    );
+    assert.ok(
+      sentText5sEn.includes("Burn Subtitles: Yes (SRT/ASS)"),
+      `EN message must include Burn Subtitles: Yes (SRT/ASS), got: ${sentText5sEn}`
     );
 
     // Switch back to zh-CN, verify style preset syncs back & 5s formats "1×5s 单窗直出"
@@ -2800,7 +2842,9 @@ test("Google Flow Studio Workflow Canvas UI acceptance suite", async (t) => {
       "Failed ui/message must keep #ai-director-modal open"
     );
 
-    // Restore ui/message success and submit 5s in zh-CN via Ctrl+Enter from #ai-director-style
+    // Restore ui/message success, uncheck keyframe-first & burn-subtitles, and submit 5s in zh-CN via Ctrl+Enter from #ai-director-style
+    await frame.locator("#ai-director-keyframe-first").uncheck();
+    await frame.locator("#ai-director-burn-subtitles").uncheck();
     await page.evaluate(() => {
       window.__setMockConfig({ failSendMessage: false });
       window.__mcpCalls = [];
@@ -2816,6 +2860,14 @@ test("Google Flow Studio Workflow Canvas UI acceptance suite", async (t) => {
     assert.ok(
       sentText5sZh.includes("目标时长: 5s (1×5s 单窗直出)"),
       `5s ZH format mismatch, got: ${sentText5sZh}`
+    );
+    assert.ok(
+      sentText5sZh.includes("关键帧先行: 否"),
+      `Unchecked ZH message must include 关键帧先行: 否, got: ${sentText5sZh}`
+    );
+    assert.ok(
+      sentText5sZh.includes("烧录字幕: 否"),
+      `Unchecked ZH message must include 烧录字幕: 否, got: ${sentText5sZh}`
     );
 
     // 3b. Check dark theme + narrow 360x844 viewport in English: zero clipping on #btn-open-ai-director
@@ -2849,6 +2901,8 @@ test("Google Flow Studio Workflow Canvas UI acceptance suite", async (t) => {
 
     await frame.locator("#btn-open-ai-director").click();
     await frame.locator("#ai-director-modal").waitFor({ state: "visible" });
+    await frame.locator("#ai-director-keyframe-first").waitFor({ state: "visible" });
+    await frame.locator("#ai-director-burn-subtitles").waitFor({ state: "visible" });
     const narrowInv = await inspectFrameInvariants(contentFrame);
     assert.equal(narrowInv.overflowX, false, `360x844 EN dark AI Director modal overflowX: ${narrowInv.scrollWidth} > ${narrowInv.clientWidth}`);
     assert.deepEqual(narrowInv.overlaps, []);
@@ -2930,6 +2984,8 @@ test("Google Flow Studio Workflow Canvas UI acceptance suite", async (t) => {
     assert.ok(copiedText.startsWith("[google-flow-action:director]"), `Copied text must start with [google-flow-action:director], got: ${copiedText}`);
     assert.ok(copiedText.includes("Project Type: Anime Short (anime_short)"));
     assert.ok(copiedText.includes("15s") && copiedText.includes("3×5s"));
+    assert.ok(copiedText.includes("Keyframe First: No"), `Default EN copy brief must include Keyframe First: No, got: ${copiedText}`);
+    assert.ok(copiedText.includes("Burn Subtitles: No"), `Default EN copy brief must include Burn Subtitles: No, got: ${copiedText}`);
 
     const msgCallsCopy = await copyPage.evaluate(() =>
       window.__mcpCalls.filter((c) => c.method === "ui/message")

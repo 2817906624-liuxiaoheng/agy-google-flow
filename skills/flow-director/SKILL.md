@@ -31,6 +31,8 @@ description: >-
   - `目标时长` / `Target Duration`：`5s`（`1×5s`）| `10s`（`2×5s`）| `15s`（`3×5s`）| `20s`（`4×5s`）（或自然语言指定的时长）
   - `对白与音频` / `Dialogue & Audio`：`ja` | `zh` | `en` | `bgm_only`（自然语言中的 `ko` / `instrumental` / 纯配乐按对应语种标签或 `bgm_only` 映射）
   - `1080p 超分` / `1080p Upscale`：`是 (video_upscale)` / `Yes (video_upscale)` 或 `否` / `No`
+  - `关键帧先行` / `Keyframe First`：`是 (FL2VA)` / `Yes (FL2VA)` 或 `否` / `No`
+  - `烧录字幕` / `Burn Subtitles`：`是 (SRT/ASS)` / `Yes (SRT/ASS)` 或 `否` / `No`
 - **通过对话附带画布上下文（`[Google Flow Studio — Live Workflow Canvas Context]`）**：若用户希望在已有画布上继续修改或精修，可在画布工具栏点击「同步给 AI / 问 AI」将实时画布上下文附带进对话：
   - **已保存工作流（含持久化 `workflowId`）**：如需完整节点参数可调用 `flow_get_workflow({ id: workflowId })` 读取已有素材与结构避免重复生成；若目标为只读预设（`isPreset: true`），修改时务必在 `flow_patch_workflow` 中传 `autoDuplicate: true`（或在 `flow_save_workflow` 中传 `duplicateFromId`）。
   - **未保存草稿（`isDirty: true` 或无持久化 `workflowId`）**：**切勿调用 `flow_get_workflow`**（会返回 `NOT_FOUND`）；直接读取该上下文块内联附带的完整未保存草稿图 JSON，整合并改完后通过 `flow_save_workflow` 落盘保存。
@@ -47,52 +49,72 @@ description: >-
 
 适用于带人物表演、镜头切换与同期声对白的 2D 动漫短剧或写实电影短片。
 
+### 同族同构双轨选型（v1.4.0 核心约束）
+> **严禁在单条工作流中混用 `FL2VA`（`i2v` / `flf2v`）与 `Ref2VA`（`r2v`）**：混用会在 Colab 上触发 `LOADED_MODEL_TAG` 卸载与二次拉取/重载另一套 33B DiT（~25–44 GB），大幅拖慢渲染并浪费 CU。单条工作流必须保持**全段同族同构**，由导演按入口参数与片型锁定以下两条轨道之一：
+
+- **轨道 A — 关键帧先行 `FL2VA`（`mode: "i2v"` / `"flf2v"`）**：
+  - **适用场景**：用户勾选 `关键帧先行: 是 (FL2VA)` / `Keyframe First: Yes (FL2VA)`，或强构图、强镜头调度控制的电影感短片、动作镜头与视觉主驱动短剧。
+  - **连续性机制**：先用 `Nano Banana 3` 生成 2K 基础角色/场景设定图，再以设定图为参考逐段生成 **2K 关键首帧**（强转场或精确落点镜头可补尾帧），经用户确认每一镜构图后再统一组装 `mode: "i2v"` / `"flf2v"` 工作流；连续动作镜头通过 `frame_extract(mode: "last")` 将上段末帧直连下段 `startFrame` 实现像素级接力（**注意**：`FL2VA` 不支持 `refImages` 与 `refAudio`，但可解锁 **`turbo_8` (768p)** 精渲档位；可参考内置预设 `preset_minimax_h3_keyframe_drama`）。
+- **轨道 B — 多图参考 + 跨段音色锁 `Ref2VA`（`mode: "r2v"`）**：
+  - **适用场景**：多角色对白驱动的 2D 动漫短剧默认轨道（当 `关键帧先行: 否` 时默认采用）。
+  - **连续性机制**：生成 2K 角色多视角定妆表 + 严格无人空镜底图，统一组装 `mode: "r2v"` 工作流，并默认串联 **`h3_clip_1.audio`（`.flac`）→ `h3_clip_2.refAudio` / `h3_clip_3.refAudio`** 锁定主角跨段声线；同一场景紧接镜头可选追加 `frame_extract(mode: "last")` → 下段 `refImages` 进一步锁死站位与光影（**注意**：`Ref2VA` 无 `turbo_8` LoRA，精渲档位使用 `576p + latentUpscale: true` 或 `native_20`）。
+
 ### Stage 1：定调、风格锚点与 N × 5s 分镜脚本
 1. **锁定逐字复用的英文视觉风格锚点（Visual Style Anchor）**：
    - 拟定 1 句精炼、无歧义的英文风格声明，明确媒介、线条/光影质感与色彩倾向，并**显式排除冲突质感**（例如 2D 动漫需明确排除写实胶片颗粒、3D 塑料渲染与真人皮肤纹理；写实电影短片需明确镜头焦段、胶片/数字影调与排除卡通描边）。
-   - 该句子将在**所有角色设定图、场景空镜图与每一段视频提示词中逐字原样复用**，防止跨镜画风漂移。
+   - 该句子将在**所有角色设定图、场景空镜图、每镜关键帧与每一段视频提示词中逐字原样复用**，防止跨镜画风漂移。
 2. **按 5 秒单窗切分总时长**：
-   - `5s` = `1 × 5s`（单段不混外挂 BGM 时直连输出/超分，省略 `video_concat`），`10s` = `2 × 5s`，`15s` = `3 × 5s`，`20s` = `4 × 5s`（单个 `video_concat` 节点最多支持 10 槽，常规短片建议 2–6 段）。
+   - `5s` = `1 × 5s`（仅当无外挂 BGM、未静音原声、未开启 `loudnessNormalize` 且无字幕时直连输出/超分并省略 `video_concat`），`10s` = `2 × 5s`，`15s` = `3 × 5s`，`20s` = `4 × 5s`（单个 `video_concat` 节点最多支持 10 槽，常规短片建议 2–6 段）。
    - 每段 5s 聚焦 1 个核心戏剧动作或 1–2 个紧密衔接的小节拍，保证情绪起承转合清晰。
 3. **角色与场景设计**：
    - **角色锚点**：为每位出场角色设定高辨识度的外观特征（轮廓、发色/发型、标志性服装或配饰），便于跨角度锁脸与锁装。
    - **场景光影反差**：为不同场次或情绪转折规划明显的光照/色温区分（如冷蓝雨夜外景 vs 暖琥珀室内特写），提升剪辑节奏感。
-   - **台词节奏**：每段 5s 视频内的对白控制在舒适语速范围（中文约 8–18 字，英文约 8–14 词），并为说话人分配固定编号（`S1`、`S2`），贯穿全片不混用。
-4. **卡点 1（脚本确认）**：向用户呈现简洁的「风格锚点 + 角色/场景清单 + 逐段 5s 镜表（景别/动作/台词/衔接）」，获准后再进入 Stage 2。
+   - **台词节奏**：每段 5s 视频内的对白控制在舒适语速范围（中文约 8–18 字，英文约 8–14 词），并为说话人分配固定编号（`S1`、`S2`），贯穿全片不混用；若开启 `烧录字幕: 是`，同步规划每段字幕的精确起止时间轴。
+4. **卡点 1（脚本与轨道确认）**：向用户呈现简洁的「选定轨道（轨道 A `FL2VA` / 轨道 B `Ref2VA`）+ 风格锚点 + 角色/场景清单 + 逐段 5s 镜表（景别/动作/台词/衔接）」，获准后再进入 Stage 2。
 
-### Stage 2：解耦生成 2K 基础资产（Flow `Nano Banana 3`, `2k`, `16:9`）
-使用 `flow_generate`（`mode: "image"`, `model: "Nano Banana 3"`, `resolution: "2k"`, `aspectRatio: "16:9"`, `thinkingLevel: "medium"`, `count: 1`）**将人物与场景完全解耦生成**：
+### Stage 2：解耦生成 2K 基础资产与（轨道 A）逐镜关键帧（Flow `Nano Banana 3`, `2k`, `16:9`）
+使用 `flow_generate`（`mode: "image"`, `model: "Nano Banana 3"`, `resolution: "2k"`, `aspectRatio: "16:9"`, `thinkingLevel: "medium"`, `count: 1`）生成基础资产：
 1. **角色多视角定妆表（Character Turnaround Sheet）**：
    - 每位主要角色生成 1 张干净的 16:9 多视角参考图（正面、侧面、背面、3/4 侧面同屏排布，纯色中性背景，全身或七分身比例统一，**严禁任何文字标签、标注框、字样或水印**），开头或结尾附带逐字 Visual Style Anchor。
    - 如某角色含关键手持道具，一并在定妆描述中固定材质与配色。
 2. **纯空镜场景底图（Strictly Empty Scene Plates）**：
    - 每个独立场景/光照状态生成 1 张**严格无人物、无路人、无角色入镜**的环境空镜，复用完全相同的 Visual Style Anchor，锁死建筑结构、材质与主光源方向。
-3. **视觉质检与对话内直显（卡点 2）**：
-   - 逐张检查成图是否存在文字杂讯、人物多余肢体、风格偏移或空镜中误入人物；有问题仅重出对应单张。
-   - 按插件规范先调 `open_studio({ focusJobId })`，并将图片复制到当前对话 artifact 目录，以 `![资产名称](/绝对路径/文件名)` 内联回显并附 `file://` 链接，请用户确认定妆与场景后再进入视频阶段。
+3. **轨道 A（`FL2VA`）追加：逐镜 2K 关键帧（Per-Shot Keyframe Stills）**：
+   - 仅在走**轨道 A（关键帧先行）**时执行：以步骤 1–2 产出的基础角色定妆图与场景空镜作为 `referenceImages`，用 `Nano Banana 3`（`2k`, `16:9`）为每个独立起镜生成 1 张构图、景别与光影锁死的 **2K 关键首帧**（若本段含大幅转场或指定落幅画面，可补生 1 张关键尾帧走 `flf2v`；与上段同一场景无缝衔接的连续镜头可省略独立首帧，改由上段 `frame_extract(mode: "last")` 自动接力）。
+4. **视觉质检与对话内直显（卡点 2）**：
+   - 逐张检查成图是否存在文字杂讯、人物多余肢体、风格偏移或空镜中误入人物（轨道 A 同时核查每镜构图、视线方向与景别节奏）；有问题仅重出对应单张。
+   - 按插件规范先调 `open_studio({ focusJobId })`，并将图片复制到当前对话 artifact 目录，以 `![资产名称](/绝对路径/文件名)` 内联回显并附 `file://` 链接，请用户确认定妆、场景（及轨道 A 的每镜关键帧）后再进入视频阶段。
 
 ### Stage 3：N × 5s 单窗 MiniMax-H3 工作流自动组装
 
 > **关键开源工程规范（必守）**：
 > 开源权重 ComfyUI MiniMax-H3 的原生时序上下文窗口为 **5 秒（124 帧 @ 24fps）**。如果把 10s–15s 的多镜头长脚本塞进单个 `minimax_h3_video` 节点走 `MiniMaxH3ContextWindows` 滑动窗口，整段脚本会被反复注入每一个 ~5s 窗口，导致**动作循环复读、台词重复念白与镜头结构崩坏**。
-> 因此，凡总时长 **> 5 秒**的多镜头叙事短片，**必须拆分为 N 个独立的 5 秒单窗 `minimax_h3_video` 节点**，再通过 `video_concat` 顺序拼接！
+> 因此，凡总时长 **> 5 秒**的多镜头叙事短片，**必须拆分为 N 个独立的 5 秒单窗 `minimax_h3_video` 节点**，再通过 `video_concat` 顺序拼接！且全条工作流严格保持单一模型族（全部 `FL2VA` 或全部 `Ref2VA`）。
 
 #### 3.1 节点拓扑与连线规范
 为每段 `i = 1..N` 建立独立支路并汇入总剪辑线：
 - **提示词节点（`prompt`）**：`prompt_clip_i`（`data.config: { text: "<结构化多模态提示词>" }`）→ `out` 连入 `h3_clip_i.prompt`。
   - **为何必须外挂 `prompt` 节点**：`minimax_h3_video.data.config.prompt` 有 4000 字符内联上限，经由 `prompt` 节点输入可彻底绕过长度截断并方便后续单段热修。
-- **参考图节点（`media`）**：`media_clip_i`（`data.config: { mode: "list", mediaPaths: [path1, path2, ...] }`）→ `images` 连入 `h3_clip_i.refImages`。
-  - **顺序强一致**：`mediaPaths` 的数组顺序**必须与提示词中 `<Picture 1>`、`<Picture 2>`、…、`<Picture K>` 逐一严格对应**；只放入本段实际出场的角色定妆图与本段场景空镜，避免无关参考图干扰画面。
-- **单窗视频节点（`minimax_h3_video`）**：`h3_clip_i`
-  - `mode: "r2v"`
+- **按轨道连线参考素材与连续性端口**：
+  - **轨道 A（关键帧先行 `FL2VA`）**：
+    - `h3_clip_i` 设 `mode: "i2v"`（仅首帧）或 `mode: "flf2v"`（首尾双帧）；独立起镜将关键首帧 `media` → `h3_clip_i.startFrame`（`flf2v` 另接尾帧 → `endFrame`）。
+    - 与上段紧接的连续动作镜头：串联 `h3_clip_{i-1}.video` → `frame_extract(mode: "last")` → `h3_clip_i.startFrame`，实现像素级零跳变续拍（参考内置预设 `preset_minimax_h3_keyframe_drama`）。
+  - **轨道 B（多图参考 + 音色锁 `Ref2VA`）**：
+    - `h3_clip_i` 设 `mode: "r2v"`；参考图节点 `media_clip_i`（`data.config: { mode: "list", mediaPaths: [path1, path2, ...] }`）→ `images` 连入 `h3_clip_i.refImages`。
+    - **顺序强一致**：`mediaPaths` 的数组顺序**必须与提示词中 `<Picture 1>`、`<Picture 2>`、…、`<Picture K>` 逐一严格对应**；只放入本段实际出场的角色定妆图与本段场景空镜。
+    - **跨段音色锁（默认开启）**：将首段主对白片段的原生音轨 **`h3_clip_1.audio`（`.flac`）→ `h3_clip_2.refAudio` / `h3_clip_3.refAudio`** 连线，锁定跨段说话人音色不漂移；同一场景紧接镜头可选追加 `frame_extract(mode: "last")` → `h3_clip_i.refImages` 进一步锁死站位与光影。
+- **单窗视频节点（`minimax_h3_video`）粗剪默认配置**：`h3_clip_i`
   - `durationSec: 5`（强制 5 秒 124 帧单窗）
-  - `resolution: "480p"`（L4 经济甜点；用户显式要求高分且具备 A100/G4 时可选 `"576p"` 或 `"768p"`）
-  - `stepsMode: "turbo_4"`（精修可切 `"native_20"`）
-  - `latentUpscale: false`（需直接片内 1.5× 重绘时可开，常规走后端 `video_upscale` 更灵活）
-- **拼接节点（`video_concat`）与 `5s`（`N = 1`）单段直连例外**：
-  - **`N >= 2`（10s / 15s / 20s 等多段）**：使用 `video_concat`，配置 `slots: ["clip_1", "clip_2", ..., "clip_N"]`，按序接入各 `h3_clip_i.video`；**含对白剪辑必须设 `transition: "none"`**，硬切保留每段首尾音节完整，避免 `fade`/`fadeblack` 叠化吞掉句首/句尾台词。
-  - **`N = 1`（`durationSec === 5` 单段）**：若**没有**外挂 BGM（`bgm` 端口 / `bgmPath`）且未开启 `muteOriginalAudio: true`，**必须省略 `video_concat`**，直接将 `h3_clip_1.video` 连入 `video_upscale.video`（若开启超分）或 `output.media`——因为 `video_concat` 在无外挂 BGM 且不静音原声时至少要求 2 路视频输入，单路接入会触发 `INVALID_ARGUMENT`。仅当单段视频需要混入外部 BGM 或静音原声时，才将 `h3_clip_1.video` 接入 `video_concat.clip_1`。
-- **可选超分节点（`video_upscale`）**：当开启 `1080p 超分` 时，接入上游 `video_concat.video`（或 `N = 1` 时的 `h3_clip_1.video`）→ `video_upscale.video`（动漫短剧用 `modelPreset: "anime"`，电影短片用 `modelPreset: "general"`，`scale: 2`，`targetFps: "keep"` 或 `"24"`，`interpolator: "rife"`）。
+  - `resolution: "480p"`、`stepsMode: "turbo_4"`、`latentUpscale: false`（Stage A 粗剪经济甜点；Stage B 锁种精渲再按轨道升级）
+  - `seed: null`（Colab Worker 自动生成真随机整数种子并回传到 `nodeState.outputs.seed`，用于 Stage 5 锁种精渲）
+- **后期母带拼接节点（`video_concat`）与 `5s`（`N = 1`）直连例外**：
+  - **多段拼接（`N >= 2`）**：使用 `video_concat`，配置 `slots: ["clip_1", "clip_2", ..., "clip_N"]`，按序接入各 `h3_clip_i.video`；**含对白剪辑必须设 `transition: "none"`**，硬切保留每段首尾音节完整，避免 `fade`/`fadeblack` 叠化吞掉句首/句尾台词。
+  - **本机 FFmpeg 后期母带与字幕（零 GPU 成本）**：
+    - **响度均衡**：多段成片**默认开启 `loudnessNormalize: true`**（对每段原声独立执行 EBU R128 `loudnorm=I=-16:TP=-1.5:LRA=11` 再拼接，彻底消除段间音量跳变）。
+    - **对白压低配乐**：只要混入外部 BGM（`bgm` 端口 / `bgmPath`）且保留对白原声（`!muteOriginalAudio`），**默认开启 `bgmDucking: true`**（`sidechaincompress` 有人说话时配乐自动下潜 + `alimiter` 防爆音）。
+    - **自动字幕烧录**：当用户开启 `烧录字幕: 是 (SRT/ASS)` / `Burn Subtitles: Yes (SRT/ASS)` 时，按全片时间轴生成结构化 SRT 字幕直接写入 `video_concat.config.subtitleText`（或传入外部 `.srt`/`.ass` 至 `subtitlePath`），由本机 FFmpeg 自动生成带 CJK 字体回退与安全边距的 ASS 字幕硬烧入成片。
+  - **`N = 1`（`durationSec === 5` 单段）直连例外（精确条件）**：仅当 `N = 1` **且同时满足**无外挂 BGM（`bgm` 端口 / `bgmPath` 为空）、`!muteOriginalAudio`、`!loudnessNormalize` 且无字幕（`subtitlePath` 与 `subtitleText` 均为空）时，**必须省略 `video_concat`**，直接将 `h3_clip_1.video` 连入 `video_upscale.video`（若开启超分）或 `output.media`（否则会触发 `INVALID_ARGUMENT`）。若单段需要混入 BGM、静音原声、响度均衡或烧录字幕中的任意一项，则正常将 `h3_clip_1.video` 接入 `video_concat.clip_1`。
+- **可选超分节点（`video_upscale`）**：当开启 `1080p 超分` 时，接入上游 `video_concat.video`（或省略 `video_concat` 时的 `h3_clip_1.video`）→ `video_upscale.video`（动漫短剧用 `modelPreset: "anime"`，电影短片用 `modelPreset: "general"`，`scale: 2`，`targetFps: "keep"` 或 `"24"`，`interpolator: "rife"`）。
 - **输出节点（`output`）**：末端接入 `output.media`。
 
 #### 3.2 每段 5s MiniMax-H3 多模态提示词结构
@@ -143,18 +165,22 @@ non_diegetic_music:
    - 获取 Worker URL 与 Bearer Token 后，调用 `flow_configure_remote_worker({ url, token, releaseAfterRun: true })`（**严禁在任何回复或日志中输出 Token**），再调 `flow_resume_workflow_run({ runId, wait: true })` 续跑。
    - 若 `timedOutWhileWaiting: true`，轮询 `flow_get_workflow_run({ runId })` 直至完成；完工后核实运行时已自动释放，若仍在线则主动调用 `flow_shutdown_remote_worker({})`。
 
-### Stage 5：逐帧与音画验收 + 缓存单段热修
+### Stage 5：逐帧验收 + 粗剪抽卡 → 锁种精渲两阶段闭环
 1. **成片回显与多维质检**：
-   - 调 `open_studio({ view: "workflow", workflowId })`（或聚焦对应生成任务）方便侧边栏直接流式播放，并在回复中提供最终成片的 `file://` 可点击链接。
+   - 调 `open_studio({ view: "workflow", workflowId })`（或聚焦对应生成任务）方便侧边栏直接流式播放，并在回复中提供最终成片的 `file://` 可点击链接，同时向用户展示各段实际生效的随机种子（来自 `flow_get_workflow_run` 返回的 `nodeStates[id].outputs.seed`）。
    - 按需抽取关键帧或复核成片，重点检查 4 项：
      1. 角色一致性（发色、五官、服装、配饰跨段不串戏）
      2. 手部与道具接触物理（握持、递物、交互无穿模/融化）
      3. 场景光照与剪辑衔接（色调统一、无突兀跳光）
-     4. 对白清晰度与口型同步（无吞字、无复读、音画对齐）
-2. **缓存级单段返修（Zero-Waste Patching）**：
-   - 如果只有局部某一段存在瑕疵（例如 Clip 2 口型偏快或手部畸变），**绝对不要推翻整条工作流重跑**。
-   - 调用 `flow_patch_workflow({ id: workflowId, updateNodes: [{ id: "prompt_clip_2", configPatch: { text: "<修正后的提示词>" } }] })`（或仅修改对应 `media_clip_2` / `h3_clip_2` 种子）。
-   - 重新运行 `flow_run_workflow({ workflowId })`：引擎基于每节点配置与输入指纹缓存，会自动跳过已完成的 Clip 1、Clip 3…，**仅重算被修改的单段及下游 `video_concat` / `video_upscale`**，大幅节省时间与 Colab CU。
+     4. 对白清晰度、跨段音色与口型同步（无吞字、无复读、字幕时间轴与音画对齐）
+2. **Stage A（粗剪抽卡 & 缓存级单段热修）**：
+   - 初版默认以 `480p + turbo_4`、`seed: null`（真随机）快速出片验表演与节奏。
+   - 如果只有局部某一段存在瑕疵（例如 Clip 2 口型偏快或手部畸变），**绝对不要推翻整条工作流重跑**：调用 `flow_patch_workflow({ id: workflowId, updateNodes: [{ id: "prompt_clip_2", configPatch: { text: "<修正后的提示词>" } }] })`（或仅修改对应 `media_clip_2` / 保持 `seed: null` 重抽单段），重新运行 `flow_run_workflow({ workflowId })`——引擎基于每节点指纹缓存自动跳过满意片段，**仅重算被修改的单段及下游 `video_concat` / `video_upscale`**。
+3. **Stage B（锁种精渲出片，Locked-Seed Refine）**：
+   - 当各段粗剪表演全部定型后，询问用户是否进入高画质精渲；获准后读取各胜出片段的 `outputs.seed`，通过一次 `flow_patch_workflow` 将目标 `h3_clip_i` 的 `seed` 锁死为对应 `outputs.seed` 并升级精渲参数：
+     - **轨道 A（`FL2VA`）**：升级至 `resolution: "768p", stepsMode: "turbo_8"` 或 `resolution: "576p", latentUpscale: true`；
+     - **轨道 B（`Ref2VA`）**：升级至 `resolution: "576p", latentUpscale: true`，或对关键特写段升级 `stepsMode: "native_20"`。
+   - 再次运行 `flow_run_workflow({ workflowId })`：上游 2K 角色/场景图、关键帧、BGM 与提示词 **100% 命中缓存跳过**，在完整保留已认可表演与构图的前提下产出高精成片。
 
 ---
 
@@ -208,10 +234,11 @@ non_diegetic_music:
 | 长提示词载体 | `prompt` | `{ text }` → `out` 连 `minimax_h3_video.prompt`（绕过 4000 字符上限） |
 | 有序参考图集 | `media` | `{ mode: "list", mediaPaths: [...] }` → `images` 连 `refImages`（严格匹配 `<Picture 1..K>`） |
 | 本地参考视频 | `video_input` | `{ videoPath, precompress: true, targetResolution: "480p" \| "720p", maxFps: 24 }` → `video` |
-| 单窗音画视频 | `minimax_h3_video` | `{ mode: "r2v", durationSec: 5, resolution: "480p", stepsMode: "turbo_4", latentUpscale: false }` |
+| 单窗音画视频 | `minimax_h3_video` | `{ mode: "r2v" \| "i2v" \| "flf2v", durationSec: 5, resolution: "480p", stepsMode: "turbo_4", latentUpscale: false, seed: null }`（同条工作流严禁混用 `FL2VA` 与 `Ref2VA`；`r2v` 推荐将 `h3_clip_1.audio` → `h3_clip_2.refAudio` 锁跨段音色；`seed: null` 真随机并回传 `outputs.seed` 供锁种精渲） |
+| 末帧连续接力 | `frame_extract` | `{ mode: "last" }` → `FL2VA` 连下段 `startFrame`（参考 `preset_minimax_h3_keyframe_drama`）或 `Ref2VA` 追加至 `refImages` |
 | 动作复刻 | `motion_transfer` | `{ engine: "minimax_h3", resolution: "480p", stepsMode: "turbo", autoSplit: true, maxSegmentSec: 5, segmentOverlapSec: 0, preserveAudio: true }` |
 | 双引擎配乐 | `bgm_gen` | `{ engine: "acestep_15" \| "diffrhythm_2", durationSec, instrumental, bpm, vocalLanguage, prompt, lyrics }` → `audio` |
-| 多段拼接混音 | `video_concat` | `{ slots: ["clip_1", ..., "clip_N"], transition: "none" (对白) \| "fade" (MV), bgmVolume, muteOriginalAudio, bgmFadeOut }`（注：`N = 1` 且无外挂 BGM / 未静音原声时省略本节点，单段视频直连 `video_upscale` 或 `output`，避免 `INVALID_ARGUMENT`） |
+| 拼接与母带字幕 | `video_concat` | `{ slots: ["clip_1", ..., "clip_N"], transition: "none" (对白) \| "fade" (MV), bgmVolume, muteOriginalAudio, bgmFadeOut, loudnessNormalize: true (多段推荐), bgmDucking: true (有BGM+对白推荐), subtitlePath, subtitleText }`（注：仅当 `N = 1` 且无外挂 BGM、`!muteOriginalAudio`、`!loudnessNormalize` 且无字幕时省略本节点，单段视频直连 `video_upscale` 或 `output`，避免 `INVALID_ARGUMENT`） |
 | 成片超分补帧 | `video_upscale` | `{ scale: 2, modelPreset: "anime" \| "general", targetFps: "keep" \| "24", interpolator: "rife" }` |
 
 ---

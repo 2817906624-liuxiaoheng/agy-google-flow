@@ -8,7 +8,7 @@
     <strong>English</strong> · <a href="./README.zh-CN.md">简体中文</a>
   </p>
   <p>
-    <img src="https://img.shields.io/badge/version-1.3.0-18181b?style=flat-square" alt="Version 1.3.0" />
+    <img src="https://img.shields.io/badge/version-1.4.0-18181b?style=flat-square" alt="Version 1.4.0" />
     <img src="https://img.shields.io/badge/node-%3E%3D18-3b82f6?style=flat-square" alt="Node.js >= 18" />
     <img src="https://img.shields.io/badge/Antigravity-MCP%20App%20Plugin-10b981?style=flat-square" alt="Antigravity Plugin" />
     <img src="https://img.shields.io/badge/Colab%20GPU-G4%20%7C%20A100%20%7C%20L4%20%7C%20T4-f59e0b?style=flat-square" alt="Colab GPU Worker" />
@@ -55,7 +55,18 @@
 
 ---
 
-## What's New in v1.3.0
+## What's New in v1.4.0
+
+### Dual-Track Director Continuity, Locked-Seed Refine & Local FFmpeg Mastering
+- **18 Typed Nodes · 5 Color-Coded Ports · 7 Built-In Presets** — Upgrades the AI Director (`flow-director` + `AiDirectorModal`) and local post-production pipeline for commercial-grade consistency with zero extra GPU cost:
+  - **Homogeneous Dual-Track Director Architecture** — Avoids reloading a second 33B DiT inside one workflow by locking each project onto a homogeneous track: **Track A (`FL2VA` Keyframe-First, `i2v`/`flf2v`)** generates per-shot 2K keyframes via `Nano Banana 3`, chains `frame_extract(last) → startFrame` for continuous action, unlocks `turbo_8` (768p) Refine, and ships the new **`preset_minimax_h3_keyframe_drama`** preset; **Track B (`Ref2VA`, `r2v`)** locks cross-clip speaker voice via `h3_clip_1.audio (.flac) → h3_clip_i.refAudio`.
+  - **True Random Seed + Two-Stage Rough-Cut → Locked-Seed Refine** — Fixes Colab `seed: null` to generate true random seeds and return `outputs.seed` (with one-click **Lock Last Seed** in `MiniMaxH3VideoNode`). Rough-cut at `480p + turbo_4`, then lock winning seeds via `flow_patch_workflow` to upgrade to `768p + turbo_8` / `576p + latentUpscale` / `native_20` with 100% upstream cache reuse.
+  - **Zero-GPU Local FFmpeg Mastering & Subtitle Burn-In (`video_concat`)** — Adds per-clip **EBU R128 loudness normalization** (`loudnessNormalize`), automatic **BGM sidechain ducking** under dialogue (`bgmDucking` + `alimiter`), and **`.srt`/`.ass` / inline SRT subtitle burn-in** (`subtitlePath` / `subtitleText` with CJK font fallback), preserving lossless `-c copy` fast-path and legacy cache fingerprints when disabled.
+  - **Crisp AI Director Modal Options** — Adds **Keyframe First** (`FL2VA`) and **Burn Subtitles** (`SRT/ASS`) checkboxes alongside 1080p Upscale.
+
+---
+
+## Highlights from v1.3.0
 
 ### MiniMax-H3 Default Video & Motion Transfer + Dual-Engine BGM (ACE-Step 1.5 & DiffRhythm 2)
 - **18 Typed Nodes · 5 Color-Coded Ports · 6 Built-In Presets** — Makes **MiniMax-H3** the preferred default engine for video generation (`minimax_h3_video` placed first in the node palette, `preset_minimax_h3_r2v` featured first in presets) and motion transfer (`motion_transfer` defaults to `engine: "minimax_h3"`), while upgrading `bgm_gen` to a dual-engine music generator:
@@ -207,7 +218,7 @@ Google Flow loads `www.google.com/recaptcha/enterprise.js` on project pages. Pro
 
 ```text
 agy-google-flow/
-├── plugin.json                     # Antigravity plugin manifest (v1.3.0)
+├── plugin.json                     # Antigravity plugin manifest (v1.4.0)
 ├── mcp_config.json                 # Dual stdio MCP servers (studio + pure-Node colab)
 ├── assets/                         # Icon & Studio showcase screenshots
 ├── colab/
@@ -232,7 +243,7 @@ agy-google-flow/
 │   ├── flow-driver.mjs             # Composer automation (image/video/frames/ingredients/music)
 │   ├── job-runner.mjs              # Serial FIFO job runner with configurable cooldown
 │   ├── workflow-schemas.mjs        # Zod schemas for 18 nodes, 5 port types & DAG validation
-│   ├── workflow-presets.mjs        # 6 built-in creative workflow presets
+│   ├── workflow-presets.mjs        # 7 built-in creative workflow presets
 │   ├── workflow-layout.mjs         # Collision-free layered DAG auto-layout engine
 │   ├── workflow-store.mjs          # Workflow & run persistence, atomic patching & export/import
 │   ├── workflow-runner.mjs         # DAG engine, cross-run cache, segmented MT & waiting_worker

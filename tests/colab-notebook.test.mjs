@@ -58,14 +58,14 @@ test("colab/google_flow_worker.ipynb is valid nbformat 4 JSON and all Python cod
   assert.match(stdout.trim(), /^AST_OK:\d+$/);
 });
 
-test("colab/google_flow_worker.ipynb implements all 7 taskTypes (v1.3.0), profiles (Phase2 includes bgm_gen, Phase4 MiniMax-H3), security & streaming protocol", () => {
+test("colab/google_flow_worker.ipynb implements all 7 taskTypes (v1.4.0), profiles (Phase2 includes bgm_gen, Phase4 MiniMax-H3), security & streaming protocol", () => {
   const { nb } = loadNotebook();
   const codeText = nb.cells
     .filter((c) => c.cell_type === "code")
     .map((c) => getCellSource(c))
     .join("\n\n");
 
-  // All 7 taskTypes + version 1.3.0
+  // All 7 taskTypes + version 1.4.0
   for (const taskType of [
     "bgm_gen",
     "video_upscale",
@@ -77,7 +77,7 @@ test("colab/google_flow_worker.ipynb implements all 7 taskTypes (v1.3.0), profil
   ]) {
     assert.ok(codeText.includes(taskType), `Missing taskType handler/reference: ${taskType}`);
   }
-  assert.ok(codeText.includes('version="1.3.0"'), "FastAPI worker app must declare version 1.3.0");
+  assert.ok(codeText.includes('version="1.4.0"'), "FastAPI worker app must declare version 1.4.0");
 
   // Profiles & Phase2_MotionTransfer includes bgm_gen, Phase4_MiniMaxH3 includes minimax_h3
   for (const profile of [
