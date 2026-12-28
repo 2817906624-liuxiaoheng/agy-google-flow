@@ -24,14 +24,14 @@ description: >-
 ## 0. 触发解析与交互准则
 
 ### 0.1 解析入口参数
-- **Studio UI 触发（`[google-flow-action:director]`）**：解析 Studio 弹窗发送的双语结构化字段：
+- **Studio UI 触发（`[google-flow-action:director]`）**：Studio 的 AI 导演弹窗默认直接发起全新创作项目，解析弹窗发送的双语结构化字段：
   - `片型` / `Project Type`：`anime_short`（动漫短剧）| `music_mv`（音乐 MV）| `motion_transfer`（动作复刻）| `cinematic_short`（电影感短片）
   - `核心创意` / `Core Idea`：用户的一句话核心创意或剧情梗概
   - `画风锁定` / `Visual Style`：预设或自定义画风描述；若留空或为 `"由导演根据创意自动匹配"` / `"Auto-matched to idea"`，则在 Stage 1 结合片型给出 2–3 个清晰风格选项供用户定调
   - `目标时长` / `Target Duration`：`5s`（`1×5s`）| `10s`（`2×5s`）| `15s`（`3×5s`）| `20s`（`4×5s`）（或自然语言指定的时长）
   - `对白与音频` / `Dialogue & Audio`：`ja` | `zh` | `en` | `bgm_only`（自然语言中的 `ko` / `instrumental` / 纯配乐按对应语种标签或 `bgm_only` 映射）
   - `1080p 超分` / `1080p Upscale`：`是 (video_upscale)` / `Yes (video_upscale)` 或 `否` / `No`
-- **可选画布上下文块（`[Google Flow Studio — Live Workflow Canvas Context]`）**：当用户在弹窗勾选「基于当前画布继续创作/精修」时，消息末尾会附带 `[Google Flow Studio — Live Workflow Canvas Context]` 内联块：
+- **通过对话附带画布上下文（`[Google Flow Studio — Live Workflow Canvas Context]`）**：若用户希望在已有画布上继续修改或精修，可在画布工具栏点击「同步给 AI / 问 AI」将实时画布上下文附带进对话：
   - **已保存工作流（含持久化 `workflowId`）**：如需完整节点参数可调用 `flow_get_workflow({ id: workflowId })` 读取已有素材与结构避免重复生成；若目标为只读预设（`isPreset: true`），修改时务必在 `flow_patch_workflow` 中传 `autoDuplicate: true`（或在 `flow_save_workflow` 中传 `duplicateFromId`）。
   - **未保存草稿（`isDirty: true` 或无持久化 `workflowId`）**：**切勿调用 `flow_get_workflow`**（会返回 `NOT_FOUND`）；直接读取该上下文块内联附带的完整未保存草稿图 JSON，整合并改完后通过 `flow_save_workflow` 落盘保存。
 - **自然语言触发**：自动归纳上述要素；仅对缺失的关键决策提问，不重复询问用户已明确的内容。
@@ -39,7 +39,7 @@ description: >-
 ### 0.2 导演沟通原则
 1. **单卡点、低负担**：每次只提 1 个需要拍板的问题，给出不超过 3 个编号选项方便回复数字；在关键节点（脚本/分镜、2K 资产、上云渲染）获得明确确认后再花积分或算力。
 2. **绝不暴露底层噪音**：不要向用户倾倒原始工作流 JSON、端口 ID 或让用户手动画连线；用导演语言汇报（镜头表、角色定妆、场景空镜、渲染预计耗时与 CU 成本）。
-3. **按需预检**：动用 Flow 生图前可先调 `flow_get_account_status({ refresh: false })` 确认账号已登录且积分充足；若消息附带 `[Google Flow Studio — Live Workflow Canvas Context]`，按 0.1 规则复用画布已有资产（已持久化调 `flow_get_workflow`，未保存草稿直接读内联图 JSON）。
+3. **按需预检**：动用 Flow 生图前可先调 `flow_get_account_status({ refresh: false })` 确认账号已登录且积分充足；Studio 导演弹窗默认发起全新创作，若用户另行通过「同步给 AI / 问 AI」在对话中附带 `[Google Flow Studio — Live Workflow Canvas Context]`，再按 0.1 规则复用画布已有资产（已持久化调 `flow_get_workflow`，未保存草稿直接读内联图 JSON）。
 
 ---
 

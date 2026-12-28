@@ -29,14 +29,11 @@ export interface AiDirectorRequest {
   durationSec: number; // 5 | 10 | 15 | 20
   audioLang: DirectorAudioLang;
   upscale: boolean;
-  includeCurrentCanvas: boolean;
 }
 
 export interface AiDirectorModalProps {
   open: boolean;
   canSendMessage: boolean;
-  hasCanvasNodes: boolean;
-  canvasName?: string;
   busy?: boolean;
   onClose: () => void;
   onSubmit: (req: AiDirectorRequest) => Promise<boolean> | boolean;
@@ -65,8 +62,8 @@ const STYLE_PRESETS: Array<{
 }> = [
   {
     key: "kyoani_2d",
-    zh: "手绘日漫（京阿尼/轻音风）",
-    en: "2D Anime (KyoAni / Hand-Drawn)",
+    zh: "手绘日漫",
+    en: "2D Hand-Drawn Anime",
   },
   {
     key: "shinkai_sky",
@@ -235,7 +232,7 @@ function getDefaultAudioForType(type: DirectorProjectType): DirectorAudioLang {
 
 export function buildAiDirectorMessage(
   req: AiDirectorRequest,
-  opts: { lang: UiLanguage; canvasSummary?: string }
+  opts: { lang: UiLanguage }
 ): string {
   const isEn = opts.lang === "en";
   const segments = Math.max(1, Math.round(req.durationSec / 5));
@@ -274,25 +271,12 @@ export function buildAiDirectorMessage(
         `1080p 超分: ${req.upscale ? "是 (video_upscale)" : "否"}`,
       ];
 
-  const cleanCanvas = (opts.canvasSummary || "").trim();
-  if (req.includeCurrentCanvas && cleanCanvas) {
-    lines.push(
-      "",
-      isEn
-        ? "Build on / refine current canvas (live canvas context):"
-        : "基于当前画布改造/续做（实时画布上下文）：",
-      cleanCanvas
-    );
-  }
-
   return lines.join("\n");
 }
 
 export const AiDirectorModal: React.FC<AiDirectorModalProps> = ({
   open,
   canSendMessage,
-  hasCanvasNodes,
-  canvasName,
   busy: externalBusy = false,
   onClose,
   onSubmit,
@@ -308,7 +292,6 @@ export const AiDirectorModal: React.FC<AiDirectorModalProps> = ({
   const [audioLang, setAudioLang] = React.useState<DirectorAudioLang>("ja");
   const [audioTouched, setAudioTouched] = React.useState(false);
   const [upscale, setUpscale] = React.useState(false);
-  const [includeCurrentCanvas, setIncludeCurrentCanvas] = React.useState(false);
   const [localBusy, setLocalBusy] = React.useState(false);
   const busyRef = React.useRef(false);
   const ideaRef = React.useRef<HTMLTextAreaElement | null>(null);
@@ -358,7 +341,6 @@ export const AiDirectorModal: React.FC<AiDirectorModalProps> = ({
         durationSec,
         audioLang,
         upscale,
-        includeCurrentCanvas: hasCanvasNodes ? includeCurrentCanvas : false,
       });
       if (ok) {
         onClose();
@@ -373,9 +355,7 @@ export const AiDirectorModal: React.FC<AiDirectorModalProps> = ({
     audioLang,
     durationSec,
     externalBusy,
-    hasCanvasNodes,
     idea,
-    includeCurrentCanvas,
     onClose,
     onSubmit,
     projectType,
@@ -386,7 +366,6 @@ export const AiDirectorModal: React.FC<AiDirectorModalProps> = ({
   const starters = lang === "en" ? STARTER_CHIPS[projectType].en : STARTER_CHIPS[projectType].zh;
   const placeholder =
     lang === "en" ? IDEA_PLACEHOLDERS[projectType].en : IDEA_PLACEHOLDERS[projectType].zh;
-  const cleanCanvasName = (canvasName || "").trim();
 
   return (
     <Dialog
@@ -618,22 +597,6 @@ export const AiDirectorModal: React.FC<AiDirectorModalProps> = ({
             />
             <span>{t("aiDirectorUpscaleLabel")}</span>
           </label>
-          {hasCanvasNodes ? (
-            <label className="ai-director-checkbox" htmlFor="ai-director-include-canvas">
-              <input
-                id="ai-director-include-canvas"
-                type="checkbox"
-                checked={includeCurrentCanvas}
-                disabled={isBusy}
-                onChange={(e) => setIncludeCurrentCanvas(e.target.checked)}
-              />
-              <span>
-                {cleanCanvasName
-                  ? t("aiDirectorIncludeCanvasWithNameLabel", { name: cleanCanvasName })
-                  : t("aiDirectorIncludeCanvasLabel")}
-              </span>
-            </label>
-          ) : null}
         </div>
       </div>
 

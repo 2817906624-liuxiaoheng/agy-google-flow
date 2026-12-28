@@ -2647,8 +2647,18 @@ test("Google Flow Studio Workflow Canvas UI acceptance suite", async (t) => {
 
     // Switch anime_short -> music_mv -> anime_short and verify auto-default style & audio updates
     const styleInput = frame.locator("#ai-director-style");
+    const kyoaniChip = frame.locator('#ai-director-modal [data-director-style="kyoani_2d"]');
     const initialAnimeStyle = await styleInput.inputValue();
-    assert.match(initialAnimeStyle, /京阿尼|手绘日漫/);
+    assert.equal(initialAnimeStyle, "手绘日漫", "2D anime style preset in zh must be clean '手绘日漫' without parentheses");
+    assert.equal((await kyoaniChip.textContent())?.trim(), "手绘日漫");
+    const upscaleLabelZh =
+      (await frame.locator('label[for="ai-director-upscale"]').textContent())?.trim() || "";
+    assert.equal(upscaleLabelZh, "成片超分至 1080p", "Upscale checkbox label in zh must omit parenthetical node name");
+    assert.equal(
+      await frame.locator("#ai-director-include-canvas").count(),
+      0,
+      "#ai-director-include-canvas must NOT be rendered even when canvas has nodes"
+    );
     assert.equal(
       await frame.locator('#ai-director-modal [data-director-audio="ja"]').getAttribute("aria-pressed"),
       "true"
@@ -2705,38 +2715,14 @@ test("Google Flow Studio Workflow Canvas UI acceptance suite", async (t) => {
     assert.ok(sentText1.includes("3×5s"), "Message must include 3×5s single-window split");
     assert.ok(sentText1.includes("ja"), "Message must include audio ja");
     assert.ok(sentText1.includes("video_upscale"), "Message must include upscale flag");
-    assert.ok(!sentText1.includes("Live Workflow Canvas Context"), "Must NOT include canvas context when unchecked");
+    assert.ok(!sentText1.includes("Live Workflow Canvas Context"), "Director modal must start fresh without canvas context");
 
-    // 3. Reopen and check #ai-director-include-canvas (displays canvas name) -> attaches live canvas summary cleanly
+    // 3. P1-2 & P0-2 & Ctrl+Enter & failed ui/message handling + English clean labels check
     await frame.locator("#btn-wf-ai-director").click();
     await frame.locator("#ai-director-modal").waitFor({ state: "visible" });
-    const includeCanvasLabelText =
-      (await frame.locator('label[for="ai-director-include-canvas"]').textContent())?.trim() || "";
-    assert.ok(
-      includeCanvasLabelText.includes("AI 导演续做画布"),
-      `Include canvas label must display canvas name, got: ${includeCanvasLabelText}`
-    );
-    await frame.locator("#ai-director-include-canvas").check();
-    await page.evaluate(() => {
-      window.__mcpCalls = [];
-    });
-    await frame.locator("#btn-ai-director-submit").click();
-    await frame.locator("#ai-director-modal").waitFor({ state: "detached" });
+    assert.equal(await frame.locator("#ai-director-include-canvas").count(), 0);
 
-    const msgCalls2 = await page.evaluate(() =>
-      window.__mcpCalls.filter((c) => c.method === "ui/message")
-    );
-    assert.equal(msgCalls2.length, 1);
-    const sentText2 = msgCalls2[0].params?.content?.[0]?.text || "";
-    assert.ok(sentText2.startsWith("[google-flow-action:director]"));
-    assert.ok(sentText2.includes("[Google Flow Studio — Live Workflow Canvas Context]"), "Must include live canvas context when checked");
-    assert.ok(sentText2.includes("AI 导演续做画布") && sentText2.includes("dir_prompt_1"), "Must include active workflow name and node ID");
-
-    // 3b. P1-2 & P0-2 & Ctrl+Enter & failed ui/message handling
-    await frame.locator("#btn-wf-ai-director").click();
-    await frame.locator("#ai-director-modal").waitFor({ state: "visible" });
-
-    // Select a style preset chip (shinkai_sky), toggle language to en and verify input + aria-pressed sync
+    // Select a style preset chip (shinkai_sky), toggle language to en and verify input + aria-pressed sync + clean EN labels
     const shinkaiChip = frame.locator('#ai-director-modal [data-director-style="shinkai_sky"]');
     await shinkaiChip.click();
     assert.equal(await styleInput.inputValue(), "新海诚电影光影");
@@ -2758,10 +2744,19 @@ test("Google Flow Studio Workflow Canvas UI acceptance suite", async (t) => {
       "true",
       "Active style preset chip must preserve aria-pressed=true after language toggle"
     );
+    assert.equal(
+      (await kyoaniChip.textContent())?.trim(),
+      "2D Hand-Drawn Anime",
+      "2D anime style chip in en must be clean '2D Hand-Drawn Anime' without parentheses"
+    );
+    assert.equal(
+      (await frame.locator('label[for="ai-director-upscale"]').textContent())?.trim(),
+      "Upscale final cut to 1080p",
+      "Upscale checkbox label in en must omit parenthetical node name"
+    );
 
     // Select 5s duration in English -> verify Ctrl+Enter submits and formats "single 5s window"
     await frame.locator('#ai-director-modal [data-director-duration="5"]').click();
-    await frame.locator("#ai-director-include-canvas").uncheck();
     await page.evaluate(() => {
       window.__mcpCalls = [];
     });
@@ -2821,20 +2816,7 @@ test("Google Flow Studio Workflow Canvas UI acceptance suite", async (t) => {
       `5s ZH format mismatch, got: ${sentText5sZh}`
     );
 
-    // 3c. Delete all nodes on canvas -> #ai-director-include-canvas must be hidden (count() === 0)
-    await frame.locator('[data-delete-node="dir_prompt_1"]').click();
-    assert.equal(await frame.locator('[data-wf-node-id="dir_prompt_1"]').count(), 0);
-    await frame.locator("#btn-wf-ai-director").click();
-    await frame.locator("#ai-director-modal").waitFor({ state: "visible" });
-    assert.equal(
-      await frame.locator("#ai-director-include-canvas").count(),
-      0,
-      "#ai-director-include-canvas must be hidden when canvas has 0 nodes"
-    );
-    await frame.locator("#btn-close-ai-director").click();
-    await frame.locator("#ai-director-modal").waitFor({ state: "detached" });
-
-    // 3d. Check dark theme + narrow 360x844 viewport in English: zero clipping on #btn-open-ai-director
+    // 3b. Check dark theme + narrow 360x844 viewport in English: zero clipping on #btn-open-ai-director
     await page.evaluate(() => {
       window.__pushToolResult({
         settings: { language: "en" },

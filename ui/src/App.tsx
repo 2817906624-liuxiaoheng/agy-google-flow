@@ -3728,20 +3728,8 @@ export const App: React.FC = () => {
       setBusyAiDirector(true);
       const msgs = I18N_MESSAGES[language];
       try {
-        let canvasSummary = "";
-        if (req.includeCurrentCanvas && (activeWorkflowRef.current?.nodes?.length || 0) > 0) {
-          const payload = buildWorkflowModelContextPayload({
-            workflow: activeWorkflowRef.current,
-            isDirty: isWorkflowDirtyRef.current,
-            selectedNodeIds: selectedWorkflowNodeIdsRef.current,
-            activeRun: activeWorkflowRunRef.current,
-            lang: language,
-          });
-          canvasSummary = payload.content[0]?.text || "";
-        }
         const messageText = buildAiDirectorMessage(req, {
           lang: language,
-          canvasSummary,
         });
 
         const app = appRef.current;
@@ -5080,8 +5068,6 @@ export const App: React.FC = () => {
         <AiDirectorModal
           open={showAiDirectorModal}
           canSendMessage={canSendMessage}
-          hasCanvasNodes={(activeWorkflow.nodes?.length || 0) > 0}
-          canvasName={activeWorkflow.name}
           busy={busyAiDirector}
           onClose={() => {
             if (!busyAiDirectorRef.current) {
