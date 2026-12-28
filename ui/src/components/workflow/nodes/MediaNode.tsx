@@ -2,7 +2,7 @@ import * as React from "react";
 import type { NodeProps } from "@xyflow/react";
 import { ImagePlus, Images, Plus, Upload, X } from "lucide-react";
 import { useI18n } from "../../../lib/i18n";
-import { basenameOf, isSafeDataUrl } from "../../../lib/studio-utils";
+import { basenameOf, resolveImagePreviewSrc } from "../../../lib/studio-utils";
 import type { MediaNodeConfig } from "../../../lib/workflow-types";
 import { type RfWorkflowNode, useWorkflowRuntime } from "../../../lib/workflow-utils";
 import { WorkflowNodeShell } from "./WorkflowNodeShell";
@@ -106,13 +106,13 @@ export const MediaNode: React.FC<NodeProps<RfWorkflowNode>> = ({ id, data, selec
       {mediaPaths.length > 0 ? (
         <div className="wf-thumb-grid nodrag nopan">
           {mediaPaths.map((p, idx) => {
-            const entry = runtime.previewCache[p];
+            const imgSrc = resolveImagePreviewSrc(runtime.previewCache[p]);
             const name = basenameOf(p);
             return (
               <div key={`${p}-${idx}`} className="wf-thumb-tile" title={p}>
-                {entry?.previewable && isSafeDataUrl(entry.dataUrl) ? (
+                {imgSrc ? (
                   <img
-                    src={entry.dataUrl}
+                    src={imgSrc}
                     alt={name}
                     onClick={() => runtime.onOpenLightbox(p)}
                   />

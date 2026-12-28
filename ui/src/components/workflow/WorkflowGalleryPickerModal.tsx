@@ -2,7 +2,7 @@ import * as React from "react";
 import { Check, Image as ImageIcon, X } from "lucide-react";
 import { cn } from "../../lib/cn";
 import { useI18n } from "../../lib/i18n";
-import { basenameOf, isSafeDataUrl } from "../../lib/studio-utils";
+import { basenameOf, resolveImagePreviewSrc } from "../../lib/studio-utils";
 import type { Job, MediaPreviewEntry } from "../../lib/studio-types";
 import { Dialog } from "../ui/dialog";
 
@@ -99,7 +99,7 @@ export const WorkflowGalleryPickerModal: React.FC<WorkflowGalleryPickerModalProp
         ) : (
           <div className="wf-gallery-picker-grid">
             {imageItems.map((item) => {
-              const entry = previewCache[item.path];
+              const imgSrc = resolveImagePreviewSrc(previewCache[item.path]);
               const isChosen = selected.includes(item.path);
               return (
                 <button
@@ -110,8 +110,8 @@ export const WorkflowGalleryPickerModal: React.FC<WorkflowGalleryPickerModalProp
                   title={item.prompt || item.filename}
                   onClick={() => togglePath(item.path)}
                 >
-                  {entry?.previewable && isSafeDataUrl(entry.dataUrl) ? (
-                    <img src={entry.dataUrl} alt={item.filename} />
+                  {imgSrc ? (
+                    <img src={imgSrc} alt={item.filename} />
                   ) : (
                     <div className="wf-gallery-picker-fallback">
                       <ImageIcon size={16} strokeWidth={1.75} />

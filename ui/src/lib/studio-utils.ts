@@ -293,7 +293,7 @@ export function resolvePlayableAudioSrc(entry?: MediaPreviewEntry | null): strin
 export function resolveImagePreviewSrc(entry?: MediaPreviewEntry | null): string | null {
   if (!entry) return null;
   if (entry.previewable && isSafeDataUrl(entry.dataUrl)) return entry.dataUrl;
-  if (isSafeLocalStreamUrl(entry.streamUrl)) return entry.streamUrl;
+  if (!entry.streamFailed && isSafeLocalStreamUrl(entry.streamUrl)) return entry.streamUrl;
   return null;
 }
 

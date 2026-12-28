@@ -13,6 +13,18 @@ function hasHeavyPayload(entry?: MediaPreviewEntry): boolean {
 }
 
 /**
+ * Strip heavy base64 image dataUrl from an entry while preserving lightweight
+ * localhost streamUrl metadata so off-screen gallery cards never regress to placeholders.
+ */
+function stripImageDataUrl(entry: MediaPreviewEntry): MediaPreviewEntry {
+  return {
+    ...entry,
+    dataUrl: null,
+    previewable: Boolean(entry.streamUrl && !entry.streamFailed),
+  };
+}
+
+/**
  * Strip heavy base64 video dataUrl from an entry while preserving lightweight
  * poster thumbnail and localhost streamUrl metadata.
  */
@@ -68,14 +80,19 @@ export function setPreviewCacheEntry(
     }
   }
 
-  // 2. Enforce LRU cap on image/poster entries
+  // 2. Enforce LRU cap on heavy image/poster Base64 entries
   const heavyKeys = Object.keys(next).filter((k) => hasHeavyPayload(next[k]) && !next[k]?.loading);
   if (heavyKeys.length > maxImages) {
     let excess = heavyKeys.length - maxImages;
     for (const k of heavyKeys) {
       if (excess <= 0) break;
       if (pinned.has(k)) continue;
-      delete next[k];
+      const cur = next[k];
+      if (cur && cur.streamUrl && !cur.streamFailed && !cur.posterDataUrl && !isVideoDataUrl(cur.dataUrl)) {
+        next[k] = stripImageDataUrl(cur);
+      } else {
+        delete next[k];
+      }
       excess -= 1;
     }
   }

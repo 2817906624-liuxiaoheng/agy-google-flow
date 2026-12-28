@@ -27,14 +27,20 @@ import {
   pruneSelectedMediaMap,
   resolveActiveAlert,
   resolveActiveFilterForFocusJob,
+  resolveImagePreviewSrc,
   resolvePlayableAudioSrc,
   resolvePlayableVideoSrc,
+  resolveVideoPosterSrc,
   sanitizeModelChoice,
   supportsImageResolution,
   supportsThinkingLevel,
   supportsVideoResolution,
 } from "./lib/studio-utils";
-import { releaseVideoDataUrls, setPreviewCacheEntry } from "./lib/preview-cache";
+import {
+  MAX_IMAGE_CACHE_ENTRIES,
+  releaseVideoDataUrls,
+  setPreviewCacheEntry,
+} from "./lib/preview-cache";
 import {
   I18N_MESSAGES,
   I18nProvider,
@@ -423,9 +429,29 @@ export const App: React.FC = () => {
   previewCacheRef.current = previewCache;
   const lightboxMediaRef = React.useRef(lightboxMedia);
   lightboxMediaRef.current = lightboxMedia;
+  const draftRef = React.useRef(draft);
+  draftRef.current = draft;
+  const visiblePreviewPathsRef = React.useRef<Set<string>>(new Set());
   const pendingPreviewPathsRef = React.useRef<Set<string>>(new Set());
-  const previewQueueRef = React.useRef<Array<{ path: string; isVideo: boolean }>>([]);
+  const previewQueueRef = React.useRef<Array<{ path: string; isVideo: boolean; force?: boolean }>>([]);
   const activePreviewWorkersRef = React.useRef(0);
+
+  const getPinnedPreviewPaths = React.useCallback((): Set<string> => {
+    const pinned = new Set<string>();
+    const lbPath = lightboxMediaRef.current?.path;
+    if (lbPath) pinned.add(lbPath);
+    for (const p of visiblePreviewPathsRef.current) {
+      if (p) pinned.add(p);
+    }
+    const curDraft = draftRef.current;
+    for (const p of curDraft.referenceImagePaths || []) {
+      if (p) pinned.add(p);
+    }
+    if (curDraft.endFramePath) {
+      pinned.add(curDraft.endFramePath);
+    }
+    return pinned;
+  }, []);
 
   const closeLightbox = React.useCallback(() => {
     setLightboxMedia(null);
@@ -488,13 +514,27 @@ export const App: React.FC = () => {
     while (previewQueueRef.current.length > 0) {
       const nextItem = previewQueueRef.current.shift();
       if (!nextItem?.path) continue;
-      const { path: filePath, isVideo } = nextItem;
+      const { path: filePath, isVideo, force } = nextItem;
+      const existingBefore = previewCacheRef.current[filePath];
+      if (
+        !force &&
+        !isVideo &&
+        (resolveImagePreviewSrc(existingBefore) || resolveVideoPosterSrc(existingBefore))
+      ) {
+        pendingPreviewPathsRef.current.delete(filePath);
+        continue;
+      }
       setPreviewCache((prev) =>
         setPreviewCacheEntry(
           prev,
           filePath,
-          { loading: true, previewable: false, dataUrl: null },
-          { pinnedPaths: lightboxMediaRef.current?.path ? [lightboxMediaRef.current.path] : [] }
+          {
+            ...(prev[filePath] || {}),
+            loading: true,
+            previewable: Boolean(prev[filePath]?.previewable),
+            dataUrl: prev[filePath]?.dataUrl ?? null,
+          },
+          { pinnedPaths: getPinnedPreviewPaths() }
         )
       );
       try {
@@ -509,25 +549,38 @@ export const App: React.FC = () => {
               error: extractToolError(res.raw, ""),
             }
           : res.data || { previewable: false, dataUrl: null };
-        setPreviewCache((prev) =>
-          setPreviewCacheEntry(prev, filePath, entry, {
-            pinnedPaths: lightboxMediaRef.current?.path ? [lightboxMediaRef.current.path] : [],
-          })
-        );
+        setPreviewCache((prev) => {
+          const prevEntry = prev[filePath];
+          const mergedEntry: MediaPreviewEntry = prevEntry?.streamFailed
+            ? {
+                ...entry,
+                streamFailed: true,
+                previewable: Boolean(entry.dataUrl || entry.posterDataUrl),
+              }
+            : entry;
+          return setPreviewCacheEntry(prev, filePath, mergedEntry, {
+            pinnedPaths: getPinnedPreviewPaths(),
+          });
+        });
       } catch {
         setPreviewCache((prev) =>
           setPreviewCacheEntry(
             prev,
             filePath,
-            { previewable: false, dataUrl: null },
-            { pinnedPaths: lightboxMediaRef.current?.path ? [lightboxMediaRef.current.path] : [] }
+            {
+              ...(prev[filePath] || {}),
+              loading: false,
+              previewable: Boolean(prev[filePath]?.previewable),
+              dataUrl: prev[filePath]?.dataUrl ?? null,
+            },
+            { pinnedPaths: getPinnedPreviewPaths() }
           )
         );
       } finally {
         pendingPreviewPathsRef.current.delete(filePath);
       }
     }
-  }, []);
+  }, [getPinnedPreviewPaths]);
 
   const pumpPreviewWorkers = React.useCallback(() => {
     while (
@@ -547,46 +600,133 @@ export const App: React.FC = () => {
     }
   }, [runPreviewWorker]);
 
-  const enqueuePreviewPath = React.useCallback((filePath: string, isVideo = false) => {
-    if (
-      !filePath ||
-      previewCacheRef.current[filePath] ||
-      pendingPreviewPathsRef.current.has(filePath)
-    ) {
-      return;
-    }
-    pendingPreviewPathsRef.current.add(filePath);
-    previewQueueRef.current.push({ path: filePath, isVideo });
-  }, []);
+  const enqueuePreviewPath = React.useCallback(
+    (filePath: string, isVideo = false, options?: { force?: boolean }) => {
+      if (!filePath || pendingPreviewPathsRef.current.has(filePath)) {
+        return;
+      }
+      if (!options?.force && previewCacheRef.current[filePath]) {
+        return;
+      }
+      pendingPreviewPathsRef.current.add(filePath);
+      previewQueueRef.current.push({ path: filePath, isVideo, force: Boolean(options?.force) });
+    },
+    []
+  );
+
+  const prunePreviewQueue = React.useCallback(
+    (allowedPaths: Set<string>) => {
+      if (previewQueueRef.current.length === 0) return;
+      const pinned = getPinnedPreviewPaths();
+      const kept: Array<{ path: string; isVideo: boolean; force?: boolean }> = [];
+      for (const item of previewQueueRef.current) {
+        if (item.force || allowedPaths.has(item.path) || pinned.has(item.path)) {
+          kept.push(item);
+        } else {
+          pendingPreviewPathsRef.current.delete(item.path);
+        }
+      }
+      previewQueueRef.current = kept;
+    },
+    [getPinnedPreviewPaths]
+  );
 
   const loadMissingImagePreviews = React.useCallback(
-    (jobs: Job[]) => {
-      const videoPaths: string[] = [];
+    (
+      jobs: Job[],
+      options?: {
+        filter?: FilterView;
+        maxItems?: number;
+      }
+    ) => {
+      const filter = options?.filter ?? "all";
+      const maxItems = Math.max(1, options?.maxItems ?? MAX_IMAGE_CACHE_ENTRIES);
+      const targetImagePaths: string[] = [];
+      const targetVideoPaths: string[] = [];
+      const seen = new Set<string>();
+      const allProjectPaths = new Set<string>();
+
       for (const job of jobs || []) {
-        for (const out of job.outputs || []) {
-          if (out?.exists === false || !out?.path || previewCacheRef.current[out.path]) {
-            continue;
-          }
+        const outputs = Array.isArray(job.outputs) ? job.outputs : [];
+        const slice = filter === "queue" ? outputs.slice(0, 4) : outputs;
+        for (const out of slice) {
+          if (out?.exists === false || !out?.path) continue;
           const isImg =
             Boolean(out.mimeType?.startsWith("image/")) ||
             (!out.mimeType && job.mode === "image");
           const isVid =
             Boolean(out.mimeType?.startsWith("video/")) ||
             (!out.mimeType && job.mode === "video");
+          if (filter === "image" && !isImg) continue;
+          if (filter === "video" && !isVid) continue;
+          allProjectPaths.add(out.path);
+          if (seen.has(out.path) || targetImagePaths.length + targetVideoPaths.length >= maxItems) {
+            continue;
+          }
+          seen.add(out.path);
           if (isImg) {
-            enqueuePreviewPath(out.path, false);
+            targetImagePaths.push(out.path);
           } else if (isVid) {
-            videoPaths.push(out.path);
+            targetVideoPaths.push(out.path);
           }
         }
       }
+
+      prunePreviewQueue(allProjectPaths);
+
+      for (const imgPath of targetImagePaths) {
+        if (!previewCacheRef.current[imgPath]) {
+          enqueuePreviewPath(imgPath, false);
+        }
+      }
       // Enqueue videos for lightweight poster thumbnail + localhost streamUrl only (NEVER eager video base64)
-      for (const vp of videoPaths) {
-        enqueuePreviewPath(vp, false);
+      for (const vp of targetVideoPaths) {
+        if (!previewCacheRef.current[vp]) {
+          enqueuePreviewPath(vp, false);
+        }
       }
       pumpPreviewWorkers();
     },
+    [enqueuePreviewPath, prunePreviewQueue, pumpPreviewWorkers]
+  );
+
+  const handleVisiblePathsChange = React.useCallback((visiblePaths: Set<string>) => {
+    visiblePreviewPathsRef.current = visiblePaths;
+  }, []);
+
+  const handleEnsureGalleryPreview = React.useCallback(
+    (filePath: string, isVideo = false) => {
+      if (!filePath) return;
+      enqueuePreviewPath(filePath, isVideo);
+      pumpPreviewWorkers();
+    },
     [enqueuePreviewPath, pumpPreviewWorkers]
+  );
+
+  const handlePreviewImageError = React.useCallback(
+    (filePath: string) => {
+      if (!filePath) return;
+      const cur = previewCacheRef.current[filePath];
+      if (!cur || cur.streamFailed || cur.loading) return;
+      if (cur.dataUrl) return;
+      setPreviewCache((prev) => {
+        const entry = prev[filePath];
+        if (!entry || entry.streamFailed) return prev;
+        return setPreviewCacheEntry(
+          prev,
+          filePath,
+          {
+            ...entry,
+            streamFailed: true,
+            previewable: false,
+          },
+          { pinnedPaths: getPinnedPreviewPaths() }
+        );
+      });
+      enqueuePreviewPath(filePath, false, { force: true });
+      pumpPreviewWorkers();
+    },
+    [enqueuePreviewPath, getPinnedPreviewPaths, pumpPreviewWorkers]
   );
 
   const loadLatestRunForWorkflow = React.useCallback(async (workflowId: string) => {
@@ -828,10 +968,8 @@ export const App: React.FC = () => {
           setUpdateResult(cu);
         }
       }
-
-      loadMissingImagePreviews(nextState.jobs || []);
     },
-    [loadLatestRunForWorkflow, loadMissingImagePreviews, setBanner]
+    [loadLatestRunForWorkflow, setBanner]
   );
 
   const refreshState = React.useCallback(
@@ -1069,6 +1207,36 @@ export const App: React.FC = () => {
     );
   }, [galleryVisibleJobs, activeFilter]);
 
+  // Scope gallery preview preloading strictly to the active project & current filter
+  // (up to MAX_IMAGE_CACHE_ENTRIES eagerly; deeper cards load on demand via IntersectionObserver).
+  React.useEffect(() => {
+    if (activeView !== "gallery") {
+      visiblePreviewPathsRef.current = new Set();
+      prunePreviewQueue(new Set());
+      return;
+    }
+    loadMissingImagePreviews(galleryVisibleJobs, {
+      filter: activeFilter,
+      maxItems: MAX_IMAGE_CACHE_ENTRIES,
+    });
+  }, [activeView, galleryVisibleJobs, activeFilter, loadMissingImagePreviews, prunePreviewQueue]);
+
+  // Ensure selected Composer reference / end-frame thumbnails stay available
+  React.useEffect(() => {
+    const refs = [...(draft.referenceImagePaths || [])];
+    if (draft.endFramePath?.trim()) refs.push(draft.endFramePath.trim());
+    let queued = false;
+    for (const p of refs) {
+      if (p && !previewCacheRef.current[p]) {
+        enqueuePreviewPath(p, false);
+        queued = true;
+      }
+    }
+    if (queued) {
+      pumpPreviewWorkers();
+    }
+  }, [draft.referenceImagePaths, draft.endFramePath, enqueuePreviewPath, pumpPreviewWorkers]);
+
   const counts = React.useMemo(
     () => computeFilterCounts(galleryVisibleJobs),
     [galleryVisibleJobs]
@@ -1156,7 +1324,8 @@ export const App: React.FC = () => {
       if (resolvePlayableVideoSrc(existing)) {
         return;
       }
-      const pinnedPaths = lightboxMediaRef.current?.path ? [lightboxMediaRef.current.path] : [];
+      const pinnedPaths = getPinnedPreviewPaths();
+      pinnedPaths.add(filePath);
       setPreviewCache((prev) =>
         setPreviewCacheEntry(
           prev,
@@ -1228,7 +1397,7 @@ export const App: React.FC = () => {
         );
       }
     },
-    [setBanner]
+    [getPinnedPreviewPaths, setBanner]
   );
 
   const handleOpenInSidePane = React.useCallback(
@@ -1283,8 +1452,8 @@ export const App: React.FC = () => {
             pumpPreviewWorkers();
           }
         } else if (mimeType.startsWith("image/")) {
-          if (!cached) {
-            enqueuePreviewPath(filePath);
+          if (!resolveImagePreviewSrc(cached) && !cached?.loading) {
+            enqueuePreviewPath(filePath, false, { force: Boolean(cached) });
             pumpPreviewWorkers();
           }
         }
@@ -4721,6 +4890,9 @@ export const App: React.FC = () => {
                     onCancelJob={handleCancelJob}
                     onRetryJob={handleRetryJob}
                     onReuseJob={handleReuseJob}
+                    onEnsurePreview={handleEnsureGalleryPreview}
+                    onVisiblePathsChange={handleVisiblePathsChange}
+                    onPreviewImageError={handlePreviewImageError}
                     onSetRef={(p) => {
                       setDraft((prev) => {
                         const nextRefs =

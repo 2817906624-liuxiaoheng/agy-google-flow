@@ -6,8 +6,8 @@ import {
   formatTime,
   getThinkingLevelLabel,
   getVideoDurationControlKind,
-  isSafeDataUrl,
   jobBadgeInfo,
+  resolveImagePreviewSrc,
   supportsImageResolution,
   supportsVideoResolution,
 } from "../../lib/studio-utils";
@@ -183,6 +183,7 @@ export const JobCard: React.FC<JobCardProps> = ({
             {outputs.slice(0, 4).map((out) => {
               const cached = previewCache[out.path];
               const isImg = Boolean(out?.mimeType?.startsWith("image/"));
+              const imgSrc = isImg ? resolveImagePreviewSrc(cached) : null;
               if (out?.exists === false) {
                 return (
                   <span
@@ -194,7 +195,7 @@ export const JobCard: React.FC<JobCardProps> = ({
                   </span>
                 );
               }
-              if (isImg && cached?.previewable && isSafeDataUrl(cached.dataUrl)) {
+              if (isImg && imgSrc) {
                 return (
                   <button
                     key={out.path}
@@ -202,12 +203,13 @@ export const JobCard: React.FC<JobCardProps> = ({
                     type="button"
                     data-lightbox-path={out.path}
                     data-lightbox-job={job.id}
+                    data-job-thumb-path={out.path}
                     title={`查看原图：${out.filename || basenameOf(out.path)}`}
                     aria-label={`查看原图：${out.filename || basenameOf(out.path)}`}
                     onClick={() => onOpenLightbox(out.path, job.id)}
                   >
                     <img
-                      src={cached.dataUrl}
+                      src={imgSrc}
                       alt={out.filename || "缩略图"}
                     />
                   </button>
@@ -221,6 +223,7 @@ export const JobCard: React.FC<JobCardProps> = ({
                     type="button"
                     data-lightbox-path={out.path}
                     data-lightbox-job={job.id}
+                    data-job-thumb-path={out.path}
                     title={out.filename || "图片"}
                     aria-label={`查看图片：${out.filename || basenameOf(out.path)}`}
                     onClick={() => onOpenLightbox(out.path, job.id)}

@@ -2,7 +2,7 @@ import * as React from "react";
 import { motion } from "motion/react";
 import { Plus, Upload, X } from "lucide-react";
 import { cn } from "../../lib/cn";
-import { basenameOf, isSafeDataUrl } from "../../lib/studio-utils";
+import { basenameOf, resolveImagePreviewSrc } from "../../lib/studio-utils";
 import type { DraftState, MediaPreviewEntry } from "../../lib/studio-types";
 import { useI18n } from "../../lib/i18n";
 
@@ -152,13 +152,13 @@ export const RefsPopover: React.FC<RefsPopoverProps> = ({
         {draft.referenceImagePaths.length > 0 ? (
           <div className="chip-list">
             {draft.referenceImagePaths.map((p, idx) => {
-              const cached = previewCache[p];
+              const imgSrc = resolveImagePreviewSrc(previewCache[p]);
               const prefix = (hasEndFrame || isFramesMode) && idx === 0 ? t("startFramePrefix") : "";
               const name = basenameOf(p);
               return (
                 <span key={p} className="chip" title={p}>
-                  {cached?.previewable && isSafeDataUrl(cached.dataUrl) ? (
-                    <img className="chip-thumb" src={cached.dataUrl} alt={name} />
+                  {imgSrc ? (
+                    <img className="chip-thumb" src={imgSrc} alt={name} />
                   ) : null}
                   <span className="chip-text">
                     {prefix}

@@ -3,7 +3,7 @@ import type { NodeProps } from "@xyflow/react";
 import { Check, CheckSquare, Play } from "lucide-react";
 import { cn } from "../../../lib/cn";
 import { useI18n } from "../../../lib/i18n";
-import { basenameOf, isSafeDataUrl } from "../../../lib/studio-utils";
+import { basenameOf, resolveImagePreviewSrc } from "../../../lib/studio-utils";
 import type { PickerNodeConfig } from "../../../lib/workflow-types";
 import { type RfWorkflowNode, useWorkflowRuntime } from "../../../lib/workflow-utils";
 import { WorkflowNodeShell } from "./WorkflowNodeShell";
@@ -114,7 +114,7 @@ export const PickerNode: React.FC<NodeProps<RfWorkflowNode>> = ({ id, data, sele
       {candidates.length > 0 ? (
         <div className="wf-picker-grid nodrag nopan">
           {candidates.map((p, idx) => {
-            const entry = runtime.previewCache[p];
+            const imgSrc = resolveImagePreviewSrc(runtime.previewCache[p]);
             const isChosen = validIndices.includes(idx);
             const isPrimary = validIndices[0] === idx;
             const name = basenameOf(p);
@@ -135,8 +135,8 @@ export const PickerNode: React.FC<NodeProps<RfWorkflowNode>> = ({ id, data, sele
                   }
                 }}
               >
-                {entry?.previewable && isSafeDataUrl(entry.dataUrl) ? (
-                  <img src={entry.dataUrl} alt={name} />
+                {imgSrc ? (
+                  <img src={imgSrc} alt={name} />
                 ) : (
                   <span className="wf-thumb-fallback">{name}</span>
                 )}

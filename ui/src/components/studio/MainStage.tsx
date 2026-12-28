@@ -48,6 +48,9 @@ export interface MainStageProps {
   onSetRef: (path: string) => void;
   onDeleteJob: (jobId: string) => void;
   onDeleteMedia: (path: string, jobId: string) => void;
+  onEnsurePreview?: (path: string, isVideo?: boolean) => void;
+  onVisiblePathsChange?: (visiblePaths: Set<string>) => void;
+  onPreviewImageError?: (path: string) => void;
 }
 
 export const MainStage: React.FC<MainStageProps> = ({
@@ -86,6 +89,9 @@ export const MainStage: React.FC<MainStageProps> = ({
   onSetRef,
   onDeleteJob,
   onDeleteMedia,
+  onEnsurePreview,
+  onVisiblePathsChange,
+  onPreviewImageError,
 }) => {
   const { t } = useI18n();
   const isBusyBatch = busyBatchAction !== null;
@@ -129,8 +135,113 @@ export const MainStage: React.FC<MainStageProps> = ({
 
   const galleryCount = activeFilter === "queue" ? historyJobs.length : galleryItems.length;
 
+  const stageRef = React.useRef<HTMLElement | null>(null);
+  const visiblePathsRef = React.useRef<Set<string>>(new Set());
+  const onEnsurePreviewRef = React.useRef(onEnsurePreview);
+  onEnsurePreviewRef.current = onEnsurePreview;
+  const onVisiblePathsChangeRef = React.useRef(onVisiblePathsChange);
+  onVisiblePathsChangeRef.current = onVisiblePathsChange;
+
+  const observablePathSet = React.useMemo(() => {
+    const paths = new Set<string>();
+    for (const item of galleryItems) {
+      if (item.type === "media" && item.out?.path && item.out.exists !== false) {
+        paths.add(item.out.path);
+      }
+    }
+    for (const job of visibleActiveJobs) {
+      for (const out of (job.outputs || []).slice(0, 4)) {
+        if (out?.path && out.exists !== false) paths.add(out.path);
+      }
+    }
+    for (const job of historyJobs) {
+      for (const out of (job.outputs || []).slice(0, 4)) {
+        if (out?.path && out.exists !== false) paths.add(out.path);
+      }
+    }
+    return paths;
+  }, [galleryItems, visibleActiveJobs, historyJobs]);
+
+  const observablePathsKey = React.useMemo(
+    () => Array.from(observablePathSet).join("\n"),
+    [observablePathSet]
+  );
+
+  React.useEffect(() => {
+    const root = stageRef.current;
+    const prevVisible = visiblePathsRef.current;
+    let pruned = false;
+    for (const p of Array.from(prevVisible)) {
+      if (!observablePathSet.has(p)) {
+        prevVisible.delete(p);
+        pruned = true;
+      }
+    }
+    if (pruned) {
+      onVisiblePathsChangeRef.current?.(new Set(prevVisible));
+    }
+
+    if (!root || typeof IntersectionObserver === "undefined") {
+      return;
+    }
+
+    const targets = root.querySelectorAll<HTMLElement>(
+      "[data-media-path]:not(.is-missing), [data-job-thumb-path]"
+    );
+    if (targets.length === 0) {
+      return;
+    }
+
+    const observer = new IntersectionObserver(
+      (entries) => {
+        let changed = false;
+        const newlyVisible: string[] = [];
+        for (const entry of entries) {
+          const el = entry.target as HTMLElement;
+          const p =
+            el.getAttribute("data-media-path") ||
+            el.getAttribute("data-job-thumb-path") ||
+            "";
+          if (!p) continue;
+          if (entry.isIntersecting) {
+            if (!visiblePathsRef.current.has(p)) {
+              visiblePathsRef.current.add(p);
+              changed = true;
+            }
+            newlyVisible.push(p);
+          } else if (visiblePathsRef.current.has(p)) {
+            visiblePathsRef.current.delete(p);
+            changed = true;
+          }
+        }
+        if (changed) {
+          onVisiblePathsChangeRef.current?.(new Set(visiblePathsRef.current));
+        }
+        for (const p of newlyVisible) {
+          onEnsurePreviewRef.current?.(p, false);
+        }
+      },
+      { rootMargin: "300px 0px", threshold: 0.01 }
+    );
+
+    targets.forEach((el) => observer.observe(el));
+
+    return () => {
+      observer.disconnect();
+    };
+  }, [observablePathsKey, observablePathSet]);
+
+  React.useEffect(() => {
+    return () => {
+      if (visiblePathsRef.current.size > 0) {
+        visiblePathsRef.current.clear();
+        onVisiblePathsChangeRef.current?.(new Set());
+      }
+    };
+  }, []);
+
   return (
-    <main id="main-stage-slot">
+    <main id="main-stage-slot" ref={stageRef}>
       <NarrowFilterBar
         activeFilter={activeFilter}
         counts={counts}
@@ -326,6 +437,7 @@ export const MainStage: React.FC<MainStageProps> = ({
                   onReuseJob={onReuseJob}
                   onSetRef={onSetRef}
                   onDeleteMedia={onDeleteMedia}
+                  onPreviewImageError={onPreviewImageError}
                 />
               ) : (
                 <GalleryStatusCard

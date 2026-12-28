@@ -15,7 +15,7 @@ import {
   getModelsForMode,
   getVideoDurationControlKind,
   IMAGE_RATIOS,
-  isSafeDataUrl,
+  resolveImagePreviewSrc,
   supportsImageResolution,
   supportsVideoResolution,
   VIDEO_RATIOS,
@@ -254,14 +254,14 @@ export const ComposerDock: React.FC<ComposerDockProps> = ({
         {refCount > 0 ? (
           <div className="composer-attachments">
             {draft.referenceImagePaths.map((p, idx) => {
-              const cached = previewCache[p];
+              const imgSrc = resolveImagePreviewSrc(previewCache[p]);
               const prefix =
                 (hasEndFrame || isVideoFrames) && idx === 0 ? "首帧: " : "";
               const name = basenameOf(p);
               return (
                 <span key={p} className="chip" title={p}>
-                  {cached?.previewable && isSafeDataUrl(cached.dataUrl) ? (
-                    <img className="chip-thumb" src={cached.dataUrl} alt={name} />
+                  {imgSrc ? (
+                    <img className="chip-thumb" src={imgSrc} alt={name} />
                   ) : null}
                   <span className="chip-text">
                     {prefix}
@@ -297,14 +297,14 @@ export const ComposerDock: React.FC<ComposerDockProps> = ({
             {hasEndFrame ? (
               <span className="chip" title={draft.endFramePath}>
                 {(() => {
-                  const endCached = previewCache[draft.endFramePath];
+                  const endSrc = resolveImagePreviewSrc(previewCache[draft.endFramePath]);
                   const endName = basenameOf(draft.endFramePath);
                   return (
                     <>
-                      {endCached?.previewable && isSafeDataUrl(endCached.dataUrl) ? (
+                      {endSrc ? (
                         <img
                           className="chip-thumb"
-                          src={endCached.dataUrl}
+                          src={endSrc}
                           alt={endName}
                         />
                       ) : null}

@@ -49,6 +49,7 @@ export interface GalleryMediaCardProps {
   onSetRef?: (path: string) => void;
   onSendToCanvas?: (path: string) => void;
   onDeleteMedia: (path: string, jobId: string) => void;
+  onPreviewImageError?: (path: string) => void;
 }
 
 export const GalleryMediaCard: React.FC<GalleryMediaCardProps> = ({
@@ -68,6 +69,7 @@ export const GalleryMediaCard: React.FC<GalleryMediaCardProps> = ({
   onSetRef,
   onSendToCanvas,
   onDeleteMedia,
+  onPreviewImageError,
 }) => {
   const { t } = useI18n();
   const bridge = React.useContext(GalleryWorkflowBridgeContext);
@@ -144,7 +146,20 @@ export const GalleryMediaCard: React.FC<GalleryMediaCardProps> = ({
                   : onOpenLightbox(out.path, job.id)
               }
             >
-              <img src={imageSrc} alt={filename} loading="lazy" />
+              <img
+                src={imageSrc}
+                alt={filename}
+                loading="lazy"
+                onError={() => {
+                  if (
+                    onPreviewImageError &&
+                    cachedPreview?.streamUrl &&
+                    imageSrc === cachedPreview.streamUrl
+                  ) {
+                    onPreviewImageError(out.path);
+                  }
+                }}
+              />
             </button>
           ) : (
             <button

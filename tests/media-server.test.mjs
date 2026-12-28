@@ -181,4 +181,45 @@ test("preview-cache LRU enforces image & video Base64 caps and releases video Ba
   const released = releaseVideoDataUrls(vCache);
   assert.equal(released["/v2.mp4"].dataUrl, null, "Lightbox close must release video Base64 immediately");
   assert.equal(released["/v2.mp4"].posterDataUrl, "data:image/jpeg;base64,QQ==", "Poster thumbnail preserved after release");
+
+  // 4. Image entry with localhost streamUrl strips heavy Base64 on LRU cap while keeping streamUrl previewable
+  let sCache = {};
+  sCache = setPreviewCacheEntry(
+    sCache,
+    "/s1.png",
+    {
+      previewable: true,
+      dataUrl: "data:image/png;base64,AA==",
+      streamUrl: "http://127.0.0.1:9999/media?token=abc&path=%2Fs1.png",
+    },
+    { maxImageEntries: 2 }
+  );
+  sCache = setPreviewCacheEntry(
+    sCache,
+    "/s2.png",
+    {
+      previewable: true,
+      dataUrl: "data:image/png;base64,BB==",
+      streamUrl: "http://127.0.0.1:9999/media?token=abc&path=%2Fs2.png",
+    },
+    { maxImageEntries: 2 }
+  );
+  sCache = setPreviewCacheEntry(
+    sCache,
+    "/s3.png",
+    {
+      previewable: true,
+      dataUrl: "data:image/png;base64,CC==",
+      streamUrl: "http://127.0.0.1:9999/media?token=abc&path=%2Fs3.png",
+    },
+    { maxImageEntries: 2 }
+  );
+  assert.ok(sCache["/s1.png"], "Entry with streamUrl must not be deleted on LRU eviction");
+  assert.equal(sCache["/s1.png"].dataUrl, null, "Heavy Base64 dataUrl must be stripped on LRU eviction");
+  assert.equal(
+    sCache["/s1.png"].streamUrl,
+    "http://127.0.0.1:9999/media?token=abc&path=%2Fs1.png",
+    "Lightweight streamUrl must be preserved"
+  );
+  assert.equal(sCache["/s1.png"].previewable, true, "Stripped streamUrl entry must stay previewable");
 });

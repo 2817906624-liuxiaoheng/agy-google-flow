@@ -3692,4 +3692,157 @@ test("Google Flow Studio UI acceptance suite (static CSP, multi-viewport, themes
     assert.equal(await nonGitFrame.locator("#btn-banner-apply-update").count(), 0);
     await nonGitCtx.close();
   });
+
+  await t.test("Gallery scopes preview loading to active project and avoids LRU thrashing/flicker during repeated AI state pushes", async () => {
+    const context = await browser.newContext({ viewport: { width: 1100, height: 820 } });
+    const page = await context.newPage();
+    const errors = [];
+    page.on("pageerror", (e) => errors.push(e.message));
+    await page.goto(server.url);
+
+    const activeProjectId = "proj_active";
+    const oldProjectId = "proj_archive";
+    const projects = [
+      { id: activeProjectId, title: "Active Project" },
+      { id: oldProjectId, title: "Archive Project" },
+    ];
+
+    const activeJobs = Array.from({ length: 18 }, (_, i) => ({
+      id: `job_active_${i}`,
+      mode: "image",
+      prompt: `Active prompt ${i}`,
+      projectId: activeProjectId,
+      status: "completed",
+      outputs: [
+        {
+          path: `/tmp/flow-outputs/active_${i}.jpg`,
+          filename: `active_${i}.jpg`,
+          mimeType: "image/jpeg",
+          exists: true,
+        },
+      ],
+    }));
+
+    // 40 historical jobs from another project (exceeds MAX_IMAGE_CACHE_ENTRIES = 24)
+    const archiveJobs = Array.from({ length: 40 }, (_, i) => ({
+      id: `job_archive_${i}`,
+      mode: "image",
+      prompt: `Archive prompt ${i}`,
+      projectId: oldProjectId,
+      status: "completed",
+      outputs: [
+        {
+          path: `/tmp/flow-outputs/archive_${i}.jpg`,
+          filename: `archive_${i}.jpg`,
+          mimeType: "image/jpeg",
+          exists: true,
+        },
+      ],
+    }));
+
+    let allJobs = [...activeJobs, ...archiveJobs];
+    const previewCalls = [];
+
+    await page.exposeFunction("__handleToolCall", async (name, args) => {
+      if (name === "get_state") {
+        return {
+          content: [{ type: "text", text: "ok" }],
+          structuredContent: {
+            ok: true,
+            auth: { status: "logged_in", accountHint: "hycer@example.com", lastVerifiedAt: null, notes: "" },
+            account: {
+              email: "hycer@example.com",
+              credits: 1000,
+              recaptchaReady: true,
+              activeProjectId,
+              activeProjectTitle: "Active Project",
+              projects,
+            },
+            settings: { autoCheckUpdates: false, language: "zh-CN" },
+            jobs: allJobs,
+            outputDir: "/tmp/flow-outputs",
+          },
+        };
+      }
+      if (name === "flow_list_models") return defaultModelsResponse();
+      if (name === "get_media_preview") {
+        previewCalls.push(args.path);
+        return {
+          content: [{ type: "text", text: "ok" }],
+          structuredContent: {
+            path: args.path,
+            mimeType: "image/jpeg",
+            previewable: true,
+            dataUrl: TINY_PNG_DATA_URL,
+          },
+        };
+      }
+      return { content: [{ type: "text", text: "ok" }], structuredContent: { ok: true } };
+    });
+
+    await page.evaluate(() => window.__mountStudio());
+    const frame = page.frameLocator("#studio-frame");
+
+    // Wait for all 18 active project images to load
+    await frame.locator("img[alt='active_0.jpg']").waitFor({ state: "visible" });
+    await frame.locator("img[alt='active_17.jpg']").waitFor({ state: "visible" });
+    await page.waitForTimeout(250);
+
+    // Must NEVER preload images belonging to inactive projects
+    const archiveCalls = previewCalls.filter((p) => p.includes("/archive_"));
+    assert.equal(archiveCalls.length, 0, "Must not preload previews for inactive projects");
+    assert.equal(
+      await frame.locator(".gallery-card .media-placeholder").count(),
+      0,
+      "Active project gallery cards must not fall back to 'click to view' placeholders"
+    );
+
+    const callsBeforePushes = previewCalls.length;
+
+    // Simulate repeated AI open_studio pushes + a newly generated image
+    for (let round = 0; round < 3; round += 1) {
+      await page.evaluate(
+        ({ jobsPayload, roundIdx }) => {
+          window.__pushToolResult({
+            ok: true,
+            auth: { status: "logged_in", accountHint: "hycer@example.com" },
+            account: {
+              email: "hycer@example.com",
+              credits: 1000,
+              recaptchaReady: true,
+              activeProjectId: "proj_active",
+              activeProjectTitle: "Active Project",
+              projects: [
+                { id: "proj_active", title: "Active Project" },
+                { id: "proj_archive", title: "Archive Project" },
+              ],
+            },
+            jobs: jobsPayload,
+            notice: `AI 状态更新 #${roundIdx + 1}`,
+          });
+        },
+        { jobsPayload: allJobs, roundIdx: round }
+      );
+      await page.waitForTimeout(120);
+    }
+
+    assert.equal(
+      previewCalls.length,
+      callsBeforePushes,
+      "Repeated state pushes for unchanged cached items must not re-fetch previews or thrash cache"
+    );
+    assert.equal(
+      await frame.locator(".gallery-card img").count(),
+      18,
+      "All 18 active gallery images must remain stably rendered after repeated AI pushes"
+    );
+    assert.equal(
+      await frame.locator(".gallery-card .media-placeholder").count(),
+      0,
+      "Zero active gallery cards should revert to placeholders after AI pushes"
+    );
+
+    assert.deepEqual(errors, []);
+    await context.close();
+  });
 });
