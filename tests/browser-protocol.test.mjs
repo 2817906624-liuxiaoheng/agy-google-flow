@@ -818,6 +818,39 @@ test("resolveEffectiveBrowserMode & buildChromeLaunchArgs handle headed minimize
   assert.ok(headlessArgs.includes("--disable-gpu"));
 });
 
+test("verified image references reject a highlighted old output and require upload identity in the prompt", () => {
+  const oldOutput = {
+    index: 0,
+    isActive: true,
+    normalizedKey: "https://flow.google.com/asb/previous-generation",
+    mediaIds: ["11111111-1111-4111-8111-111111111111"],
+  };
+  const newUpload = {
+    index: 1,
+    isActive: false,
+    normalizedKey: "https://flow.google.com/asb/uploaded-reference",
+    mediaIds: ["22222222-2222-4222-8222-222222222222"],
+  };
+  const identity = { requireUploadMatch: true, uploadedMediaIds: newUpload.mediaIds };
+  const drawerOptions = {
+    ...identity,
+    beforeAssetKeys: new Set([oldOutput.normalizedKey]),
+    hasPreUploadSnapshot: true,
+    uploadSucceeded: true,
+    allowDedupFallback: true,
+  };
+  assert.equal(pickUploadedAssetCandidate([oldOutput], drawerOptions), null);
+  assert.equal(pickUploadedAssetCandidate([oldOutput, newUpload], drawerOptions)?.index, 1);
+  assert.equal(
+    verifyBoundPromptImages([], [oldOutput], {
+      ...identity,
+      expectedAssetKey: oldOutput.normalizedKey,
+    }).reason,
+    "upload_identity_mismatch"
+  );
+  assert.equal(verifyBoundPromptImages([], [newUpload], identity).reason, "matched_upload_rpc");
+});
+
 test("FlowJobRunner enforces configurable jobCooldownSec between consecutive jobs and supports cancel during cooldown", async (t) => {
   const dir = makeTempDir("flow-cooldown-");
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
