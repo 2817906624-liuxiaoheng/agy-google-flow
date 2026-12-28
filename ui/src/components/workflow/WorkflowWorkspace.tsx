@@ -133,6 +133,7 @@ export interface WorkflowWorkspaceProps {
   contextSyncedToAi?: boolean;
   onToggleSyncContext?: () => void;
   onAskAi?: (instruction: string) => Promise<boolean> | boolean;
+  onOpenAiDirector?: () => void;
   hasExternalUpdate?: boolean;
   onLoadExternalUpdate?: () => void;
   onDismissExternalUpdate?: () => void;
@@ -185,6 +186,7 @@ const WorkflowWorkspaceInner: React.FC<WorkflowWorkspaceProps> = ({
   contextSyncedToAi = false,
   onToggleSyncContext,
   onAskAi,
+  onOpenAiDirector,
   hasExternalUpdate = false,
   onLoadExternalUpdate,
   onDismissExternalUpdate,
@@ -760,6 +762,7 @@ const WorkflowWorkspaceInner: React.FC<WorkflowWorkspaceProps> = ({
         contextSyncedToAi={contextSyncedToAi}
         onToggleSyncContext={onToggleSyncContext}
         onAskAi={onAskAi}
+        onOpenAiDirector={onOpenAiDirector}
         hasExternalUpdate={hasExternalUpdate}
         onLoadExternalUpdate={onLoadExternalUpdate}
         onDismissExternalUpdate={onDismissExternalUpdate}

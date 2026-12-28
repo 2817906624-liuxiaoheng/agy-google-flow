@@ -96,6 +96,7 @@ export interface WorkflowToolbarProps {
   contextSyncedToAi?: boolean;
   onToggleSyncContext?: () => void;
   onAskAi?: (instruction: string) => Promise<boolean> | boolean;
+  onOpenAiDirector?: () => void;
   hasExternalUpdate?: boolean;
   onLoadExternalUpdate?: () => void;
   onDismissExternalUpdate?: () => void;
@@ -240,6 +241,7 @@ export const WorkflowToolbar: React.FC<WorkflowToolbarProps> = ({
   contextSyncedToAi = false,
   onToggleSyncContext,
   onAskAi,
+  onOpenAiDirector,
   hasExternalUpdate = false,
   onLoadExternalUpdate,
   onDismissExternalUpdate,
@@ -884,6 +886,19 @@ export const WorkflowToolbar: React.FC<WorkflowToolbarProps> = ({
                 </div>
               ) : null}
             </div>
+          ) : null}
+
+          {onOpenAiDirector ? (
+            <button
+              type="button"
+              className="btn btn-xs btn-tinted"
+              id="btn-wf-ai-director"
+              title={t("topbarAiDirectorTitle")}
+              onClick={onOpenAiDirector}
+            >
+              <Clapperboard size={12} strokeWidth={1.9} aria-hidden="true" />
+              <span>{t("wfAiDirectorBtn")}</span>
+            </button>
           ) : null}
         </div>
 

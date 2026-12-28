@@ -1,5 +1,5 @@
 import * as React from "react";
-import { Images, Moon, PanelLeft, RefreshCw, Sparkles, Sun, Workflow } from "lucide-react";
+import { Clapperboard, Images, Moon, PanelLeft, RefreshCw, Sparkles, Sun, Workflow } from "lucide-react";
 import { cn } from "../../lib/cn";
 import { useI18n } from "../../lib/i18n";
 import { authBadgeInfo, formatCredits, isSafeAvatarUrl } from "../../lib/studio-utils";
@@ -15,6 +15,7 @@ export interface TopbarProps {
   busyCredits: boolean;
   showAuthDrawer: boolean;
   onSwitchView: (view: StudioView) => void;
+  onOpenAiDirector?: () => void;
   onToggleSidebar: () => void;
   onRefreshCredits: () => void;
   onToggleTheme: () => void;
@@ -29,6 +30,7 @@ export const Topbar: React.FC<TopbarProps> = ({
   busyCredits,
   showAuthDrawer,
   onSwitchView,
+  onOpenAiDirector,
   onToggleSidebar,
   onRefreshCredits,
   onToggleTheme,
@@ -101,6 +103,20 @@ export const Topbar: React.FC<TopbarProps> = ({
               <span>{t("viewWorkflow")}</span>
             </button>
           </div>
+
+          {onOpenAiDirector ? (
+            <button
+              className="topbar-director-btn"
+              id="btn-open-ai-director"
+              type="button"
+              title={t("topbarAiDirectorTitle")}
+              aria-label={t("topbarAiDirectorTitle")}
+              onClick={onOpenAiDirector}
+            >
+              <Clapperboard size={13} strokeWidth={1.85} aria-hidden="true" />
+              <span className="topbar-director-btn-label">{t("topbarAiDirector")}</span>
+            </button>
+          ) : null}
         </div>
 
         <div className="topbar-right">

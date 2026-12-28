@@ -12,6 +12,8 @@ description: >-
 
 本 Skill 配合 `google-flow` 插件的独立无头 Playwright MCP 服务（`google-flow_studio`）与侧边栏工作台（`ui://google-flow/studio.html`）协同工作，直接复用持久化会话目录（`${PLUGIN_DATA}`，默认 `~/.gemini/antigravity/plugin_data/google-flow/`）中的 `chrome-profile/`、`state.json` 与 `outputs/`。
 
+> **端到端 AI 导演指引**：当用户触发 `[google-flow-action:director]`，或希望将一句话创意一站式拍成动漫短剧、音乐 MV、舞蹈动作复刻视频或电影感多镜头短片（自动完成脚本分镜、2K 角色/场景资产、工作流组装、按需 Colab 渲染与验收返修）时，请阅读并遵循配套的 [`flow-director` Skill](../flow-director/SKILL.md)。
+
 ## 真实运行机制与关键约束
 
 1. **Classic Project Composer 与 Flow Agent 模式**：
@@ -98,6 +100,7 @@ description: >-
 ### 3. 节点画布工作流编排与执行
 1. **视频生成与动作复刻首选策略**：
    - **默认首选 MiniMax-H3**：在工作流生视频与动作复刻任务中，一律优先选用 `minimax_h3_video` 或 `motion_transfer`（默认 `engine: "minimax_h3"`，运行于 Colab L4 / A100 / G4），具备 24fps 音画同步与多视图一致性优势。
+   - **多镜头 > 5 秒单窗切分规则**：开源权重 ComfyUI MiniMax-H3 的原生上下文窗口为 5 秒（124 帧）。时长超过 5 秒的多镜头叙事若走单节点 `MiniMaxH3ContextWindows` 滑窗，会把整段脚本重复灌入每个 ~5s 窗口导致动作与台词复读；因此必须拆分为 `N × 5s` 独立单窗 `minimax_h3_video` 节点 + `video_concat` 拼接（含对白剪辑用 `transition: "none"`），并用独立 `prompt` 节点连接以绕过 4000 字符内联限制。
    - **按需回退**：仅当用户显式指定使用 Google Flow（Veo / Omni），或当前无 L4+ 算力 / 仅可用 T4 时，再回退至 `flow_generate` / `video_gen`（Flow Omni/Veo）或 `motion_transfer` 的 `wan22_animate` / `steadydancer`。
 2. **查看与切换画布**：
    - 调用 `flow_list_workflows({})` 查看 6 个内置只读预设与已有自定义工作流：

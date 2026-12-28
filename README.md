@@ -2,7 +2,7 @@
   <img src="./assets/logo.svg" alt="Google Flow Studio" width="84" height="84" />
   <h1>Google Flow Studio for Antigravity</h1>
   <p>
-    Drive <a href="https://flow.google.com">Google Flow</a> and an on-demand <strong>Colab Remote GPU Worker</strong> directly inside Antigravity — featuring an 18-node creative Workflow Canvas with bidirectional AI sync, <strong>MiniMax-H3 (Ref2VA/FL2VA)</strong> as the preferred default video &amp; motion transfer engine, Nano Banana &amp; Omni/Veo generation, Wan 2.2 Animate / SteadyDancer fallback, Real-ESRGAN + GPU RIFE 4.9 upscaling, dual-engine <strong>ACE-Step 1.5 + DiffRhythm 2</strong> BGM, MMAudio SFX, TTS lip-sync, and SAM2 video matting.
+    Drive <a href="https://flow.google.com">Google Flow</a> and an on-demand <strong>Colab Remote GPU Worker</strong> directly inside Antigravity — featuring a built-in <strong>AI Director</strong> (one-sentence idea to finished anime short drama, music MV, or motion-transfer video), an 18-node creative Workflow Canvas with bidirectional AI sync, <strong>MiniMax-H3 (Ref2VA/FL2VA)</strong> as the preferred default video &amp; motion transfer engine, Nano Banana &amp; Omni/Veo generation, Wan 2.2 Animate / SteadyDancer fallback, Real-ESRGAN + GPU RIFE 4.9 upscaling, dual-engine <strong>ACE-Step 1.5 + DiffRhythm 2</strong> BGM, MMAudio SFX, TTS lip-sync, and SAM2 video matting.
   </p>
   <p>
     <strong>English</strong> · <a href="./README.zh-CN.md">简体中文</a>
@@ -65,6 +65,10 @@
   - **`ComfyUI_H3` Dual-Directory Isolation** — Installs and runs MiniMax-H3 in a dedicated `ComfyUI_H3` directory isolated from the Wan 2.2 / SteadyDancer `ComfyUI` runtime, avoiding PyTorch/custom-node dependency conflicts while sharing Drive `EnvCache`.
   - **L4 (24GB) Verified Benchmark** — Validated end-to-end on Colab **L4 (24GB)** at `480p (864×480)` 24fps 5s (124f) single-window Turbo 4-step with FP8 offload (and supports `576p` / `768p` + 3D Latent 1.5× Upscale; A100 40GB / G4 96GB recommended for faster 768p & 20-step Refine runs).
   - **T4 Hardware Fail-Fast (`GPU_VRAM_OR_RAM_INSUFFICIENT`)** — Automatically detects `< 20 GB` VRAM workers (such as T4 16GB) in both the Studio UI and backend preflight, blocking MiniMax-H3 jobs immediately before consuming Colab Compute Units.
+
+### Built-In AI Director (`flow-director` Skill + Studio Button)
+- **Zero-Wiring End-to-End Production** — Click the **AI Director** button in Studio (triggering `[google-flow-action:director]`) or describe a one-sentence idea in chat to direct a **2D anime short drama**, **music video (MV)**, **dance/motion-transfer clip**, or **multi-shot cinematic short** without manually wiring nodes.
+- **5-Stage Guided Pipeline** — Locks a shared Visual Style Anchor & `N × 5s` shot list → generates decoupled 2K character turnaround sheets & empty scene plates via `Nano Banana 3` → assembles `N` independent 5s single-window `minimax_h3_video` nodes + `video_concat` (preventing `MiniMaxH3ContextWindows` sliding-window dialogue/action repetition) with dedicated `prompt` & ordered `media` nodes → launches Colab on demand with `releaseAfterRun: true` → reviews frames/audio and patches individual clips via `flow_patch_workflow` while skipping unchanged clips via per-node fingerprint caching.
 
 ---
 
@@ -167,7 +171,10 @@ Reload MCP servers or restart Antigravity, then open **Google Flow Studio** from
 - **Standalone Login Window (Recommended for Desktop)**: Click the account pill → **Open Login Window**, sign in to Google Flow, close the window, then click **Verify Session**.
 - **Cookie Import (Headless Linux)**: Switch to **Import Cookies**, paste `flow.google.com` cookies (Cookie-Editor JSON, `Cookie:` header, or `cookies.txt`) + optional `accounts.google.com` refresh cookies, click **Import & Verify**, and close the incognito window without signing out.
 
-### 2. Run Remote GPU Workflows (Colab)
+### 2. Direct a Short Drama, MV, or Motion-Transfer Video with AI Director
+- Click **AI Director** in the Studio toolbar (or ask Antigravity in natural language, e.g., *"Direct a 15-second anime short drama about..."*). Antigravity guides you step by step through script/shot-list sign-off, 2K character & scene assets, automatic workflow assembly, on-demand Colab rendering, and single-clip cached revisions.
+
+### 3. Run Remote GPU Workflows (Colab)
 - **Automatic (Recommended)**: Build or pick a workflow containing Remote GPU nodes (e.g. `preset_mmd_motion_bgm`) and click **Run** (or ask Antigravity to run it). When it pauses at `waiting_worker`, Antigravity launches the highest-priority GPU notebook from your **Settings → Remote GPU** list via the built-in `colab` MCP, starts only the required capabilities, injects the Worker URL & Bearer Token, resumes automatically, and shuts down Colab upon completion.
 - **Manual**: Open one of the notebooks under `colab/` (`google_flow_worker.ipynb` for L4, `_a100`, `_g4`, or `_t4`) in Google Colab, pick a `PROFILE` in Cell 1, run Cells 1–4, and paste the printed **Worker URL** & **Bearer Token** into **Settings → Remote GPU Worker**.
 
@@ -209,7 +216,9 @@ agy-google-flow/
 │   ├── google_flow_worker_a100.ipynb # A100 (40GB) GPU-targeted variant
 │   └── google_flow_worker_t4.ipynb # T4 (16GB) GPU-targeted variant
 ├── rules/AGENTS.md                 # Workspace rules & safety boundaries
-├── skills/google-flow/SKILL.md     # Agent operational guide
+├── skills/
+│   ├── google-flow/SKILL.md        # Core Flow & Remote GPU operational guide
+│   └── flow-director/SKILL.md      # Built-in end-to-end AI Director SOP
 ├── scripts/
 │   ├── sync-colab-variants.mjs     # Keeps all 4 GPU notebooks byte-identical on cells
 │   └── live-e2e-remote-worker.mjs  # Live end-to-end Remote GPU Worker harness

@@ -2580,4 +2580,378 @@ test("Google Flow Studio Workflow Canvas UI acceptance suite", async (t) => {
     assert.deepEqual(errors, []);
     await context.close();
   });
+
+  // 11. AI Director UI entry (Topbar & WorkflowToolbar), modal interactions, live canvas context & non-messaging clipboard fallback
+  await t.test("AI Director modal from Topbar & WorkflowToolbar, prompt formatting, canvas context, themes/narrow layout & copy fallback", async () => {
+    const context = await browser.newContext({ viewport: { width: 1280, height: 800 } });
+    const page = await context.newPage();
+    const errors = await attachErrorListeners(page);
+
+    const editableWf = {
+      id: "wf_director_canvas",
+      name: "AI 导演续做画布",
+      description: "Existing canvas for director refine test",
+      isPreset: false,
+      nodes: [
+        {
+          id: "dir_prompt_1",
+          type: "prompt",
+          position: { x: 80, y: 120 },
+          data: { label: "分镜提示词", config: { text: "sunset rooftop anime scene" } },
+        },
+      ],
+      edges: [],
+      createdAt: "2026-12-28T00:00:00.000Z",
+      updatedAt: "2026-12-28T00:00:00.000Z",
+    };
+
+    await page.goto(server.url);
+    await page.exposeFunction("__handleToolCall", async (name) => {
+      if (name === "get_state") {
+        return { content: [{ type: "text", text: "ok" }], structuredContent: defaultStatePayload({ jobs: [] }) };
+      }
+      if (name === "flow_list_models") return defaultModelsResponse();
+      if (name === "flow_list_workflows") {
+        return {
+          content: [{ type: "text", text: "ok" }],
+          structuredContent: { ok: true, presets: PRESETS, workflows: [editableWf] },
+        };
+      }
+      if (name === "list_workflow_runs") {
+        return { content: [{ type: "text", text: "ok" }], structuredContent: { ok: true, runs: [] } };
+      }
+      return { content: [{ type: "text", text: "ok" }], structuredContent: { ok: true } };
+    });
+
+    await page.evaluate(() => window.__mountStudio());
+    const frame = page.frameLocator("#studio-frame");
+    const frameHandle = await page.$("#studio-frame");
+    const contentFrame = await frameHandle.contentFrame();
+
+    // 1. Topbar entry (#btn-open-ai-director) opens #ai-director-modal from Gallery view
+    await frame.locator("#btn-open-ai-director").waitFor({ state: "visible" });
+    await frame.locator("#btn-open-ai-director").click();
+    await frame.locator("#ai-director-modal").waitFor({ state: "visible" });
+    assert.equal(await frame.locator("#btn-ai-director-submit").isDisabled(), true, "Submit must be disabled when idea is empty");
+
+    // Close via Escape
+    await page.keyboard.press("Escape");
+    await frame.locator("#ai-director-modal").waitFor({ state: "detached" });
+
+    // 2. WorkflowToolbar entry (#btn-wf-ai-director) opens #ai-director-modal in Workflow view
+    await frame.locator("#btn-view-workflow").click();
+    await frame.locator("#workflow-workspace").waitFor({ state: "visible" });
+    await frame.locator('[data-wf-node-id="dir_prompt_1"]').waitFor({ state: "visible" });
+    await frame.locator("#btn-wf-ai-director").click();
+    await frame.locator("#ai-director-modal").waitFor({ state: "visible" });
+
+    // Switch anime_short -> music_mv -> anime_short and verify auto-default style & audio updates
+    const styleInput = frame.locator("#ai-director-style");
+    const initialAnimeStyle = await styleInput.inputValue();
+    assert.match(initialAnimeStyle, /京阿尼|手绘日漫/);
+    assert.equal(
+      await frame.locator('#ai-director-modal [data-director-audio="ja"]').getAttribute("aria-pressed"),
+      "true"
+    );
+
+    await frame.locator('#ai-director-modal [data-director-type="music_mv"]').click();
+    const mvStyle = await styleInput.inputValue();
+    assert.notEqual(mvStyle, initialAnimeStyle, "Switching to music_mv must update default style when untouched");
+    assert.equal(
+      await frame.locator('#ai-director-modal [data-director-audio="bgm_only"]').getAttribute("aria-pressed"),
+      "true",
+      "Switching to music_mv must default audio to bgm_only"
+    );
+
+    await frame.locator('#ai-director-modal [data-director-type="anime_short"]').click();
+    assert.equal(await styleInput.inputValue(), initialAnimeStyle);
+    assert.equal(
+      await frame.locator('#ai-director-modal [data-director-audio="ja"]').getAttribute("aria-pressed"),
+      "true"
+    );
+
+    // Click starter chip 0 to populate #ai-director-idea
+    const starter0Text = (await frame.locator('#ai-director-modal [data-director-starter="0"]').textContent())?.trim() || "";
+    assert.ok(starter0Text.length > 5);
+    await frame.locator('#ai-director-modal [data-director-starter="0"]').click();
+    assert.equal(await frame.locator("#ai-director-idea").inputValue(), starter0Text);
+
+    // Explicitly select duration 15, audio ja, check upscale
+    await frame.locator('#ai-director-modal [data-director-duration="15"]').click();
+    await frame.locator('#ai-director-modal [data-director-audio="ja"]').click();
+    await frame.locator("#ai-director-upscale").check();
+
+    // Clear recorded MCP calls and submit
+    await page.evaluate(() => {
+      window.__mcpCalls = [];
+    });
+    assert.equal(await frame.locator("#btn-ai-director-submit").isDisabled(), false);
+    await frame.locator("#btn-ai-director-submit").click();
+
+    // Modal closes and confirmation toast appears
+    await frame.locator("#ai-director-modal").waitFor({ state: "detached" });
+    await frame.locator("#alert-slot .alert-banner").waitFor({ state: "visible" });
+
+    const msgCalls1 = await page.evaluate(() =>
+      window.__mcpCalls.filter((c) => c.method === "ui/message")
+    );
+    assert.equal(msgCalls1.length, 1, "Submitting AI Director must call ui/message once");
+    const sentText1 = msgCalls1[0].params?.content?.[0]?.text || "";
+    assert.ok(sentText1.startsWith("[google-flow-action:director]"), `Message must start with [google-flow-action:director], got: ${sentText1}`);
+    assert.ok(sentText1.includes("anime_short"), "Message must include projectType anime_short");
+    assert.ok(sentText1.includes(starter0Text), "Message must include populated idea");
+    assert.ok(sentText1.includes(initialAnimeStyle), "Message must include selected style");
+    assert.ok(sentText1.includes("15s"), "Message must include 15s duration");
+    assert.ok(sentText1.includes("3×5s"), "Message must include 3×5s single-window split");
+    assert.ok(sentText1.includes("ja"), "Message must include audio ja");
+    assert.ok(sentText1.includes("video_upscale"), "Message must include upscale flag");
+    assert.ok(!sentText1.includes("Live Workflow Canvas Context"), "Must NOT include canvas context when unchecked");
+
+    // 3. Reopen and check #ai-director-include-canvas (displays canvas name) -> attaches live canvas summary cleanly
+    await frame.locator("#btn-wf-ai-director").click();
+    await frame.locator("#ai-director-modal").waitFor({ state: "visible" });
+    const includeCanvasLabelText =
+      (await frame.locator('label[for="ai-director-include-canvas"]').textContent())?.trim() || "";
+    assert.ok(
+      includeCanvasLabelText.includes("AI 导演续做画布"),
+      `Include canvas label must display canvas name, got: ${includeCanvasLabelText}`
+    );
+    await frame.locator("#ai-director-include-canvas").check();
+    await page.evaluate(() => {
+      window.__mcpCalls = [];
+    });
+    await frame.locator("#btn-ai-director-submit").click();
+    await frame.locator("#ai-director-modal").waitFor({ state: "detached" });
+
+    const msgCalls2 = await page.evaluate(() =>
+      window.__mcpCalls.filter((c) => c.method === "ui/message")
+    );
+    assert.equal(msgCalls2.length, 1);
+    const sentText2 = msgCalls2[0].params?.content?.[0]?.text || "";
+    assert.ok(sentText2.startsWith("[google-flow-action:director]"));
+    assert.ok(sentText2.includes("[Google Flow Studio — Live Workflow Canvas Context]"), "Must include live canvas context when checked");
+    assert.ok(sentText2.includes("AI 导演续做画布") && sentText2.includes("dir_prompt_1"), "Must include active workflow name and node ID");
+
+    // 3b. P1-2 & P0-2 & Ctrl+Enter & failed ui/message handling
+    await frame.locator("#btn-wf-ai-director").click();
+    await frame.locator("#ai-director-modal").waitFor({ state: "visible" });
+
+    // Select a style preset chip (shinkai_sky), toggle language to en and verify input + aria-pressed sync
+    const shinkaiChip = frame.locator('#ai-director-modal [data-director-style="shinkai_sky"]');
+    await shinkaiChip.click();
+    assert.equal(await styleInput.inputValue(), "新海诚电影光影");
+    assert.equal(await shinkaiChip.getAttribute("aria-pressed"), "true");
+
+    await page.evaluate(() => {
+      window.__pushToolResult({
+        settings: { language: "en" },
+      });
+    });
+    await frame.locator("#ai-director-modal").getByText("Visual Style").waitFor({ state: "visible" });
+    assert.equal(
+      await styleInput.inputValue(),
+      "Makoto Shinkai Light & Sky",
+      "Style preset input value must update to English on language toggle"
+    );
+    assert.equal(
+      await shinkaiChip.getAttribute("aria-pressed"),
+      "true",
+      "Active style preset chip must preserve aria-pressed=true after language toggle"
+    );
+
+    // Select 5s duration in English -> verify Ctrl+Enter submits and formats "single 5s window"
+    await frame.locator('#ai-director-modal [data-director-duration="5"]').click();
+    await frame.locator("#ai-director-include-canvas").uncheck();
+    await page.evaluate(() => {
+      window.__mcpCalls = [];
+    });
+    await frame.locator("#ai-director-idea").focus();
+    await page.keyboard.press("Control+Enter");
+    await frame.locator("#ai-director-modal").waitFor({ state: "detached" });
+
+    const msgCalls5sEn = await page.evaluate(() =>
+      window.__mcpCalls.filter((c) => c.method === "ui/message")
+    );
+    assert.equal(msgCalls5sEn.length, 1, "Ctrl+Enter must submit AI Director modal");
+    const sentText5sEn = msgCalls5sEn[0].params?.content?.[0]?.text || "";
+    assert.ok(
+      sentText5sEn.includes("Target Duration: 5s (single 5s window)"),
+      `5s EN format mismatch, got: ${sentText5sEn}`
+    );
+
+    // Switch back to zh-CN, verify style preset syncs back & 5s formats "1×5s 单窗直出"
+    await page.evaluate(() => {
+      window.__pushToolResult({
+        settings: { language: "zh-CN" },
+      });
+    });
+    await frame.locator("#btn-wf-ai-director").click();
+    await frame.locator("#ai-director-modal").waitFor({ state: "visible" });
+    assert.equal(await styleInput.inputValue(), "新海诚电影光影");
+    assert.equal(await shinkaiChip.getAttribute("aria-pressed"), "true");
+
+    // Failed ui/message must keep #ai-director-modal open and display a warning toast
+    await page.evaluate(() => {
+      window.__setMockConfig({ failSendMessage: true });
+      window.__mcpCalls = [];
+    });
+    await frame.locator("#btn-ai-director-submit").click();
+    await frame.locator("#alert-slot .alert-banner.warn").waitFor({ state: "visible" });
+    assert.equal(
+      await frame.locator("#ai-director-modal").isVisible(),
+      true,
+      "Failed ui/message must keep #ai-director-modal open"
+    );
+
+    // Restore ui/message success and submit 5s in zh-CN via Ctrl+Enter from #ai-director-style
+    await page.evaluate(() => {
+      window.__setMockConfig({ failSendMessage: false });
+      window.__mcpCalls = [];
+    });
+    await styleInput.focus();
+    await page.keyboard.press("Control+Enter");
+    await frame.locator("#ai-director-modal").waitFor({ state: "detached" });
+    const msgCalls5sZh = await page.evaluate(() =>
+      window.__mcpCalls.filter((c) => c.method === "ui/message")
+    );
+    assert.equal(msgCalls5sZh.length, 1);
+    const sentText5sZh = msgCalls5sZh[0].params?.content?.[0]?.text || "";
+    assert.ok(
+      sentText5sZh.includes("目标时长: 5s (1×5s 单窗直出)"),
+      `5s ZH format mismatch, got: ${sentText5sZh}`
+    );
+
+    // 3c. Delete all nodes on canvas -> #ai-director-include-canvas must be hidden (count() === 0)
+    await frame.locator('[data-delete-node="dir_prompt_1"]').click();
+    assert.equal(await frame.locator('[data-wf-node-id="dir_prompt_1"]').count(), 0);
+    await frame.locator("#btn-wf-ai-director").click();
+    await frame.locator("#ai-director-modal").waitFor({ state: "visible" });
+    assert.equal(
+      await frame.locator("#ai-director-include-canvas").count(),
+      0,
+      "#ai-director-include-canvas must be hidden when canvas has 0 nodes"
+    );
+    await frame.locator("#btn-close-ai-director").click();
+    await frame.locator("#ai-director-modal").waitFor({ state: "detached" });
+
+    // 3d. Check dark theme + narrow 360x844 viewport in English: zero clipping on #btn-open-ai-director
+    await page.evaluate(() => {
+      window.__pushToolResult({
+        settings: { language: "en" },
+      });
+    });
+    await frame.locator("#btn-toggle-theme").click();
+    await page.setViewportSize({ width: 360, height: 844 });
+    await page.waitForTimeout(140);
+
+    const topbar360Clip = await contentFrame.evaluate(() => {
+      const left = document.querySelector(".topbar-left");
+      const btn = document.getElementById("btn-open-ai-director");
+      if (!left || !btn) return null;
+      const lr = left.getBoundingClientRect();
+      const br = btn.getBoundingClientRect();
+      return {
+        leftRight: lr.right,
+        btnLeft: br.left,
+        btnRight: br.right,
+        btnWidth: br.width,
+      };
+    });
+    assert.ok(topbar360Clip && topbar360Clip.btnWidth > 0, "360x844 EN: #btn-open-ai-director must be visible");
+    assert.ok(
+      topbar360Clip.btnRight <= topbar360Clip.leftRight + 0.5,
+      `360x844 EN: #btn-open-ai-director right (${topbar360Clip.btnRight}) must be <= .topbar-left right (${topbar360Clip.leftRight})`
+    );
+
+    await frame.locator("#btn-open-ai-director").click();
+    await frame.locator("#ai-director-modal").waitFor({ state: "visible" });
+    const narrowInv = await inspectFrameInvariants(contentFrame);
+    assert.equal(narrowInv.overflowX, false, `360x844 EN dark AI Director modal overflowX: ${narrowInv.scrollWidth} > ${narrowInv.clientWidth}`);
+    assert.deepEqual(narrowInv.overlaps, []);
+    assert.deepEqual(narrowInv.badStepMatches, []);
+    await frame.locator("#btn-close-ai-director").click();
+    await frame.locator("#ai-director-modal").waitFor({ state: "detached" });
+
+    assert.deepEqual(errors, []);
+    await context.close();
+
+    // 4. Non-messaging host fallback (canSendMessage = false) copies brief cleanly without errors
+    const copyCtx = await browser.newContext({ viewport: { width: 1280, height: 800 } });
+    const copyPage = await copyCtx.newPage();
+    const copyErrors = await attachErrorListeners(copyPage);
+
+    await copyPage.goto(server.url);
+    await copyPage.evaluate(() => {
+      window.__setMockConfig({
+        capabilities: { serverTools: {}, openLinks: {} },
+        context: { theme: "dark", styles: { variables: {} } },
+      });
+    });
+    await copyPage.exposeFunction("__handleToolCall", async (name) => {
+      if (name === "get_state") {
+        return {
+          content: [{ type: "text", text: "ok" }],
+          structuredContent: defaultStatePayload({
+            jobs: [],
+            settings: {
+              ...defaultStatePayload().settings,
+              language: "en",
+            },
+          }),
+        };
+      }
+      if (name === "flow_list_models") return defaultModelsResponse();
+      if (name === "flow_list_workflows") {
+        return { content: [{ type: "text", text: "ok" }], structuredContent: { ok: true, presets: PRESETS, workflows: [] } };
+      }
+      if (name === "list_workflow_runs") {
+        return { content: [{ type: "text", text: "ok" }], structuredContent: { ok: true, runs: [] } };
+      }
+      return { content: [{ type: "text", text: "ok" }], structuredContent: { ok: true } };
+    });
+
+    await copyPage.evaluate(() => window.__mountStudio());
+    const copyFrame = copyPage.frameLocator("#studio-frame");
+    const copyFrameHandle = await copyPage.$("#studio-frame");
+    const copyContentFrame = await copyFrameHandle.contentFrame();
+
+    // Stub clipboard inside iframe to capture copied text deterministically
+    await copyFrame.locator("#btn-open-ai-director").waitFor({ state: "visible" });
+    await copyContentFrame.evaluate(() => {
+      window.__copiedDirectorText = "";
+      Object.defineProperty(navigator, "clipboard", {
+        configurable: true,
+        value: {
+          writeText: async (txt) => {
+            window.__copiedDirectorText = String(txt || "");
+          },
+        },
+      });
+    });
+
+    await copyFrame.locator("#btn-open-ai-director").click();
+    await copyFrame.locator("#ai-director-modal").waitFor({ state: "visible" });
+    assert.match(
+      (await copyFrame.locator("#btn-ai-director-submit").textContent()) || "",
+      /Copy Director Brief/,
+      "Non-messaging host must show Copy Director Brief label in English"
+    );
+
+    await copyFrame.locator('#ai-director-modal [data-director-starter="1"]').click();
+    await copyFrame.locator("#btn-ai-director-submit").click();
+    await copyFrame.locator("#ai-director-modal").waitFor({ state: "detached" });
+    await copyFrame.locator("#alert-slot .alert-banner").waitFor({ state: "visible" });
+
+    const copiedText = await copyContentFrame.evaluate(() => window.__copiedDirectorText || "");
+    assert.ok(copiedText.startsWith("[google-flow-action:director]"), `Copied text must start with [google-flow-action:director], got: ${copiedText}`);
+    assert.ok(copiedText.includes("Project Type: Anime Short (anime_short)"));
+    assert.ok(copiedText.includes("15s") && copiedText.includes("3×5s"));
+
+    const msgCallsCopy = await copyPage.evaluate(() =>
+      window.__mcpCalls.filter((c) => c.method === "ui/message")
+    );
+    assert.equal(msgCallsCopy.length, 0, "Non-messaging host must NOT call ui/message");
+    assert.deepEqual(copyErrors, []);
+    await copyCtx.close();
+  });
 });

@@ -110,6 +110,11 @@ import { ConfirmModal } from "./components/studio/ConfirmModal";
 import { WorkflowWorkspace } from "./components/workflow/WorkflowWorkspace";
 import { WorkflowPresetsModal } from "./components/workflow/WorkflowPresetsModal";
 import { WorkflowGalleryPickerModal } from "./components/workflow/WorkflowGalleryPickerModal";
+import {
+  AiDirectorModal,
+  buildAiDirectorMessage,
+  type AiDirectorRequest,
+} from "./components/workflow/AiDirectorModal";
 
 const INITIAL_DIR_BROWSER: DirBrowserState = {
   open: false,
@@ -195,6 +200,32 @@ function readFileAsDataUrl(file: File): Promise<string> {
   });
 }
 
+async function copyTextWithFallback(text: string): Promise<boolean> {
+  try {
+    if (navigator.clipboard && typeof navigator.clipboard.writeText === "function") {
+      await navigator.clipboard.writeText(text);
+      return true;
+    }
+  } catch {
+    // Fallback to hidden textarea copy below
+  }
+  try {
+    const ta = document.createElement("textarea");
+    ta.value = text;
+    ta.setAttribute("readonly", "");
+    ta.style.position = "fixed";
+    ta.style.top = "-9999px";
+    ta.style.left = "-9999px";
+    document.body.appendChild(ta);
+    ta.select();
+    const ok = document.execCommand("copy");
+    document.body.removeChild(ta);
+    return ok;
+  } catch {
+    return false;
+  }
+}
+
 function mergeStudioState(prev: StudioState, incoming: Record<string, unknown>): StudioState {
   const data = (
     incoming.state && typeof incoming.state === "object"
@@ -250,6 +281,9 @@ export const App: React.FC = () => {
   const [busyWorkflowSave, setBusyWorkflowSave] = React.useState(false);
   const [busyWorkflowRun, setBusyWorkflowRun] = React.useState(false);
   const [presetsModalOpen, setPresetsModalOpen] = React.useState(false);
+  const [showAiDirectorModal, setShowAiDirectorModal] = React.useState(false);
+  const [busyAiDirector, setBusyAiDirector] = React.useState(false);
+  const busyAiDirectorRef = React.useRef(false);
   const [galleryPickerNodeId, setGalleryPickerNodeId] = React.useState<string | null>(null);
   const [canUpdateModelContext, setCanUpdateModelContext] = React.useState(false);
   const [canSendMessage, setCanSendMessage] = React.useState(false);
@@ -3513,6 +3547,63 @@ export const App: React.FC = () => {
     [language, pushCanvasContextToModel, setBanner]
   );
 
+  const handleOpenAiDirector = React.useCallback(() => {
+    setActivePopover(null);
+    setShowAiDirectorModal(true);
+  }, []);
+
+  const handleSubmitAiDirector = React.useCallback(
+    async (req: AiDirectorRequest): Promise<boolean> => {
+      if (busyAiDirectorRef.current) return false;
+      busyAiDirectorRef.current = true;
+      setBusyAiDirector(true);
+      const msgs = I18N_MESSAGES[language];
+      try {
+        let canvasSummary = "";
+        if (req.includeCurrentCanvas && (activeWorkflowRef.current?.nodes?.length || 0) > 0) {
+          const payload = buildWorkflowModelContextPayload({
+            workflow: activeWorkflowRef.current,
+            isDirty: isWorkflowDirtyRef.current,
+            selectedNodeIds: selectedWorkflowNodeIdsRef.current,
+            activeRun: activeWorkflowRunRef.current,
+            lang: language,
+          });
+          canvasSummary = payload.content[0]?.text || "";
+        }
+        const messageText = buildAiDirectorMessage(req, {
+          lang: language,
+          canvasSummary,
+        });
+
+        const app = appRef.current;
+        if (canSendMessageRef.current && app) {
+          const res = await sendChatMessage(app, messageText);
+          if (res.ok) {
+            setBanner(msgs.aiDirectorSentToast, "ok");
+            return true;
+          }
+          setBanner(msgs.aiDirectorFailedToast, "warn");
+          return false;
+        }
+
+        const copied = await copyTextWithFallback(messageText);
+        if (copied) {
+          setBanner(msgs.aiDirectorCopiedToast, "ok");
+          return true;
+        }
+        setBanner(msgs.aiDirectorFailedToast, "warn");
+        return false;
+      } catch {
+        setBanner(msgs.aiDirectorFailedToast, "warn");
+        return false;
+      } finally {
+        busyAiDirectorRef.current = false;
+        setBusyAiDirector(false);
+      }
+    },
+    [language, setBanner]
+  );
+
   // Keep attached model context fresh when the user edits the canvas while context is active
   const activeRunCtxId = activeWorkflowRun?.id || "";
   const activeRunCtxStatus = activeWorkflowRun?.status || "";
@@ -4250,10 +4341,10 @@ export const App: React.FC = () => {
         }
       }
 
-      if (e.key !== "Escape") return;
+      if (e.key !== "Escape" || e.isComposing || e.keyCode === 229) return;
 
       // Exact Escape layering:
-      // ConfirmModal > LightboxModal > CreateProjectModal > DirBrowserModal > PromptModal > WorkflowGalleryPicker > WorkflowPresets > ComposerPopover > SettingsModal > AuthModal > NarrowSidebar
+      // ConfirmModal > LightboxModal > CreateProjectModal > DirBrowserModal > PromptModal > AiDirectorModal > WorkflowGalleryPicker > WorkflowPresets > ComposerPopover > SettingsModal > AuthModal > NarrowSidebar
       if (confirmModal) {
         setConfirmModal(null);
         return;
@@ -4274,6 +4365,12 @@ export const App: React.FC = () => {
       }
       if (promptModalJobId) {
         setPromptModalJobId(null);
+        return;
+      }
+      if (showAiDirectorModal) {
+        if (!busyAiDirectorRef.current) {
+          setShowAiDirectorModal(false);
+        }
         return;
       }
       if (galleryPickerNodeId) {
@@ -4316,6 +4413,7 @@ export const App: React.FC = () => {
     navSequence,
     presetsModalOpen,
     promptModalJobId,
+    showAiDirectorModal,
     showAuthDrawer,
     showSettingsDrawer,
     sidebarOpenNarrow,
@@ -4369,6 +4467,7 @@ export const App: React.FC = () => {
               loadWorkflows({ selectFirstIfEmpty: true });
             }
           }}
+          onOpenAiDirector={handleOpenAiDirector}
           onToggleSidebar={() => {
             if (isNarrow) {
               setSidebarOpenNarrow((v) => !v);
@@ -4522,6 +4621,7 @@ export const App: React.FC = () => {
                     void handleToggleSyncContextToAi();
                   }}
                   onAskAi={handleAskAiAboutCanvas}
+                  onOpenAiDirector={handleOpenAiDirector}
                   hasExternalUpdate={Boolean(externalWorkflowUpdate)}
                   onLoadExternalUpdate={handleLoadExternalWorkflowUpdate}
                   onDismissExternalUpdate={handleDismissExternalWorkflowUpdate}
@@ -4803,6 +4903,20 @@ export const App: React.FC = () => {
             handleClonePreset(presetId);
             setActiveView("workflow");
           }}
+        />
+
+        <AiDirectorModal
+          open={showAiDirectorModal}
+          canSendMessage={canSendMessage}
+          hasCanvasNodes={(activeWorkflow.nodes?.length || 0) > 0}
+          canvasName={activeWorkflow.name}
+          busy={busyAiDirector}
+          onClose={() => {
+            if (!busyAiDirectorRef.current) {
+              setShowAiDirectorModal(false);
+            }
+          }}
+          onSubmit={handleSubmitAiDirector}
         />
 
         <WorkflowGalleryPickerModal

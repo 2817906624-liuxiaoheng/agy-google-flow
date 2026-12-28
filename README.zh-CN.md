@@ -2,7 +2,7 @@
   <img src="./assets/logo.svg" alt="Google Flow Studio" width="84" height="84" />
   <h1>Google Flow Studio（Antigravity 插件）</h1>
   <p>
-    在 Antigravity 侧边栏与对话中直接驱动 <a href="https://flow.google.com">Google Flow</a> 与按需拉起的 <strong>Colab 远程 GPU Worker</strong> — 提供 18 种节点的创意工作流画布与 AI 双向同步、以 <strong>MiniMax-H3 全模态音画视频/动作复刻</strong>为默认首选视频引擎，并支持 Nano Banana / Omni / Veo 生成、Wan 2.2 Animate / SteadyDancer 回退、Real-ESRGAN + GPU RIFE 4.9 超分补帧、<strong>ACE-Step 1.5 + DiffRhythm 2</strong> 双引擎 AI 配乐、MMAudio 音效、TTS 口型同步与 SAM2 人像抠像。
+    在 Antigravity 侧边栏与对话中直接驱动 <a href="https://flow.google.com">Google Flow</a> 与按需拉起的 <strong>Colab 远程 GPU Worker</strong> — 内置<strong>AI 导演</strong>（一句话创意端到端拍成动漫短剧、音乐 MV 或动作复刻成片），提供 18 种节点的创意工作流画布与 AI 双向同步、以 <strong>MiniMax-H3 全模态音画视频/动作复刻</strong>为默认首选视频引擎，并支持 Nano Banana / Omni / Veo 生成、Wan 2.2 Animate / SteadyDancer 回退、Real-ESRGAN + GPU RIFE 4.9 超分补帧、<strong>ACE-Step 1.5 + DiffRhythm 2</strong> 双引擎 AI 配乐、MMAudio 音效、TTS 口型同步与 SAM2 人像抠像。
   </p>
   <p>
     <a href="./README.md">English</a> · <strong>简体中文</strong>
@@ -65,6 +65,10 @@
   - **`ComfyUI_H3` 双目录环境隔离**：MiniMax-H3 独立部署在 `ComfyUI_H3` 目录，与 Wan 2.2 / SteadyDancer 所在 `ComfyUI` 彻底解耦，杜绝 PyTorch 与自定义节点依赖冲突，同时共享 Drive `EnvCache` 快速恢复。
   - **L4 (24GB) 实测基准**：已在 Colab **L4 (24GB)** 上完成 `480p (864×480)` 24fps 5s（124 帧）单窗 Turbo 4 步端到端实测验证（FP8/offload 稳定运行，并支持 `576p`/`768p` 与 3D 潜空间 1.5× 重绘；A100 40GB / G4 96GB 可进一步加速高分辨率与 20 步精修）。
   - **T4 显存/内存 Fail-Fast 拦截（`GPU_VRAM_OR_RAM_INSUFFICIENT`）**：前端节点与服务端预检均自动识别 `< 20 GB` 显存显卡（如 T4 16GB），运行 MiniMax-H3 前直接阻断并提示切换 L4 / A100 / G4，绝不空烧 Colab CU。
+
+### 内置 AI 导演（`flow-director` Skill + 面板一键入口）
+- **零连线端到端出片**：点击侧边栏工作台中的「**AI 导演**」按钮（触发 `[google-flow-action:director]`），或直接在聊天栏说出一句话创意，即可一站式导演制作 **2D 动漫短剧**、**音乐 MV**、**舞蹈动作复刻**或**多镜头电影短片**，无需手动搭建 18 节点画布。
+- **五阶段引导式制片流水线**：锁定跨镜共享的视觉风格锚点与 `N × 5s` 分镜脚本 → 调用 `Nano Banana 3` 解耦生成 2K 角色多视角定妆表与纯空镜场景底图 → 自动组装 `N` 个独立 5 秒单窗 `minimax_h3_video` 节点 + `video_concat`（避免开源 `MiniMaxH3ContextWindows` 滑窗导致动作与对白复读），并外挂 `prompt` 与有序 `media` 节点 → 按需拉起 Colab GPU 渲染并在完工后自动释放 → 逐帧/音画质检，局部瑕疵通过 `flow_patch_workflow` 配合节点指纹缓存实现单段热修。
 
 ---
 
@@ -167,7 +171,10 @@ npm install --omit=dev
 - **独立窗口登录（桌面端推荐）**：点击右上角账号胶囊 →「启动登录窗口」，登录 Google Flow 后关闭窗口，回到插件点击「检测会话」。
 - **Cookie 导入（无桌面远程 Linux）**：切换至「Cookie 导入」，粘贴 `flow.google.com` Cookie（支持 Cookie-Editor JSON、`Cookie:` 头或 `cookies.txt`）与可选的 `accounts.google.com` 续期 Cookie，点击「导入并验证」后直接关闭无痕窗口（切勿点退出）。
 
-### 2. 运行远程 GPU 工作流（Colab）
+### 2. 用 AI 导演一站式制作短剧 / MV / 动作复刻
+- 点击侧边栏工具栏中的「**AI 导演**」按钮，或直接在对话里描述想法（例如「启动 AI 导演，把我的想法拍成一段 15 秒动漫短剧」）。Antigravity 将分步引导确认分镜脚本与 2K 角色/场景资产，自动搭建并运行工作流，支持按需拉起 Colab 渲染与单段缓存返修。
+
+### 3. 运行远程 GPU 工作流（Colab）
 - **全自动按需拉起（推荐）**：在画布选择或新建含远程 GPU 节点的工作流（如 `preset_mmd_motion_bgm`）并点击运行。遇到 `waiting_worker` 卡点时，Antigravity 会按「设置 → 远程 GPU」中的显卡优先级列表，自动通过内置 `colab` MCP 打开对应 Notebook、仅开启本次所需能力、运行并注入 Worker URL 与 Token 后无缝续跑，完工后自动释放 GPU。
 - **手动启动**：在 Google Colab 打开 `colab/` 下对应显卡的 Notebook（L4 用 `google_flow_worker.ipynb`，或 `_a100` / `_g4` / `_t4`），在 Cell 1 选择 `PROFILE` 并运行 Cell 1–4，将输出的 **Worker URL** 与 **Bearer Token** 填入「设置 → 远程 GPU Worker」测试连接即可。
 
@@ -209,7 +216,9 @@ agy-google-flow/
 │   ├── google_flow_worker_a100.ipynb # A100 (40GB) 显卡变体
 │   └── google_flow_worker_t4.ipynb # T4 (16GB) 显卡变体
 ├── rules/AGENTS.md                 # 工作区行为规则与安全边界
-├── skills/google-flow/SKILL.md     # Agent 操作指南
+├── skills/
+│   ├── google-flow/SKILL.md        # Flow 与远程 GPU 核心操作指南
+│   └── flow-director/SKILL.md      # 内置端到端 AI 导演制片规范
 ├── scripts/
 │   ├── sync-colab-variants.mjs     # 保持 4 份 GPU Notebook cells 字节级同步
 │   └── live-e2e-remote-worker.mjs  # 远程 GPU Worker 实机端到端验证脚本
