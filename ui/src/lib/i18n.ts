@@ -729,6 +729,9 @@ export const I18N_MESSAGES = {
     wfH3LatentUpscale: "1.5× 清晰度增强",
     wfH3Precompress: "上传前预压缩参考视频",
     wfH3AudioReadyBadge: "独立音轨已就绪",
+    wfH3LockLastSeed: "锁定 {seed}",
+    wfH3LockLastSeedTitle: "锁定上次生效种子 {seed}",
+    wfH3UnlockSeed: "清除锁定种子",
   },
   en: {
     // Common
@@ -1432,6 +1435,9 @@ export const I18N_MESSAGES = {
     wfH3LatentUpscale: "1.5× Detail Upscale",
     wfH3Precompress: "Pre-compress reference video",
     wfH3AudioReadyBadge: "Audio track ready",
+    wfH3LockLastSeed: "Lock {seed}",
+    wfH3LockLastSeedTitle: "Lock last effective seed {seed}",
+    wfH3UnlockSeed: "Clear locked seed",
   },
 } as const;
 

@@ -103,8 +103,9 @@ description: >-
    - **多镜头 > 5 秒单窗切分规则**：开源权重 ComfyUI MiniMax-H3 的原生上下文窗口为 5 秒（124 帧）。时长超过 5 秒的多镜头叙事若走单节点 `MiniMaxH3ContextWindows` 滑窗，会把整段脚本重复灌入每个 ~5s 窗口导致动作与台词复读；因此必须拆分为 `N × 5s` 独立单窗 `minimax_h3_video` 节点 + `video_concat` 拼接（含对白剪辑用 `transition: "none"`），并用独立 `prompt` 节点连接以绕过 4000 字符内联限制。
    - **按需回退**：仅当用户显式指定使用 Google Flow（Veo / Omni），或当前无 L4+ 算力 / 仅可用 T4 时，再回退至 `flow_generate` / `video_gen`（Flow Omni/Veo）或 `motion_transfer` 的 `wan22_animate` / `steadydancer`。
 2. **查看与切换画布**：
-   - 调用 `flow_list_workflows({})` 查看 6 个内置只读预设与已有自定义工作流：
+   - 调用 `flow_list_workflows({})` 查看 7 个内置只读预设与已有自定义工作流：
      - `preset_minimax_h3_r2v`：**MiniMax-H3 多视图全模态视频生成（首选视频预设）**（`prompt` + `media` 多视图参考 + 可选参考视频/音色 → `minimax_h3_video` (`r2v`) → `output`）
+     - `preset_minimax_h3_keyframe_drama`：**MiniMax-H3 关键帧先行连续短剧 (FL2VA)**（`media` 首镜关键帧 + `prompt` → `minimax_h3_video` (`i2v`) → `frame_extract(末帧)` → `minimax_h3_video` (`i2v`) → `video_concat` 响度均衡拼接 → `output`）
      - `preset_mmd_motion_bgm`：**MMD / 参考视频动作复刻 + AI 配乐**（`media` + `video_input` → `motion_transfer` [默认 `minimax_h3`] + `prompt` → `bgm_gen` → `video_concat` 混音 → `output`）
      - `preset_t2i_pick_i2v`：文生图 → 选图 → 图生视频
      - `preset_first_last_frames`：首尾帧转场视频

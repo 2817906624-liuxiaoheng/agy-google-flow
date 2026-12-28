@@ -1670,6 +1670,17 @@ export class RemoteWorkerClient {
       }
 
       if (status === "completed") {
+        const rawEffectiveSeed =
+          data?.effectiveSeed !== undefined && data?.effectiveSeed !== null
+            ? data.effectiveSeed
+            : data?.outputMeta?.effectiveSeed;
+        const parsedEffectiveSeed =
+          typeof rawEffectiveSeed === "number" &&
+          Number.isSafeInteger(rawEffectiveSeed) &&
+          rawEffectiveSeed >= 0 &&
+          rawEffectiveSeed <= 2147483647
+            ? rawEffectiveSeed
+            : null;
         return {
           jobId: String(data?.jobId || jobId),
           status: "completed",
@@ -1677,6 +1688,7 @@ export class RemoteWorkerClient {
           message,
           runtimeSec,
           ...(data?.hasAudio !== undefined ? { hasAudio: Boolean(data.hasAudio) } : {}),
+          ...(parsedEffectiveSeed !== null ? { effectiveSeed: parsedEffectiveSeed } : {}),
           outputMeta: data?.outputMeta && typeof data.outputMeta === "object" ? data.outputMeta : null,
         };
       }

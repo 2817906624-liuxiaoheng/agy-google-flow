@@ -521,10 +521,14 @@ test("MCP stdio server exposes resource + all 24 tools with unified error envelo
   const listWfRes = await client.callTool({ name: "flow_list_workflows", arguments: {} });
   assert.equal(listWfRes.isError, undefined);
   assert.equal(listWfRes.structuredContent.ok, true);
-  assert.equal(listWfRes.structuredContent.presets.length, 6);
+  assert.equal(listWfRes.structuredContent.presets.length, 7);
   assert.ok(
     listWfRes.structuredContent.presets.some((p) => p.id === "preset_minimax_h3_r2v"),
     "preset_minimax_h3_r2v should be listed in presets"
+  );
+  assert.ok(
+    listWfRes.structuredContent.presets.some((p) => p.id === "preset_minimax_h3_keyframe_drama"),
+    "preset_minimax_h3_keyframe_drama should be listed in presets"
   );
   assert.equal(listWfRes.structuredContent.workflows.length, 0);
 

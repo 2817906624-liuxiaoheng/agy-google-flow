@@ -3470,3 +3470,234 @@ test("bgm_gen dual-engine (ACE-Step 1.5 default + DiffRhythm 2) schema, ports, f
   assert.equal(healthCalls, healthBeforeBig2);
   assert.equal(submitted.length, subBeforeBig2);
 });
+
+test("v1.4 Phase 2: effectiveSeed propagation (RemoteWorkerClient + FlowWorkflowRunner), seed bounds, real HTTP .flac multipart upload, and h3_c1.audio (.flac) -> h3_c2.refAudio voice lock", async (t) => {
+  // 0. MinimaxH3VideoConfigSchema enforces 0..2147483647 seed range
+  assert.equal(MinimaxH3VideoConfigSchema.parse({ seed: 0 }).seed, 0);
+  assert.equal(MinimaxH3VideoConfigSchema.parse({ seed: 2147483647 }).seed, 2147483647);
+  assert.throws(() => MinimaxH3VideoConfigSchema.parse({ seed: -1 }));
+  assert.throws(() => MinimaxH3VideoConfigSchema.parse({ seed: 2147483648 }));
+
+  // 1. RemoteWorkerClient.pollJobUntilDone extracts effectiveSeed (0..2147483647) & submitJob uploads .flac with audio/flac MIME
+  const mockResponses = new Map([
+    [
+      "job_top_seed",
+      {
+        jobId: "job_top_seed",
+        status: "completed",
+        progress: 100,
+        message: "Completed",
+        runtimeSec: 4.2,
+        effectiveSeed: 2147483647,
+        outputMeta: { filename: "clip.mp4", mimeType: "video/mp4", effectiveSeed: 2147483647 },
+      },
+    ],
+    [
+      "job_meta_seed",
+      {
+        jobId: "job_meta_seed",
+        status: "completed",
+        progress: 100,
+        message: "Completed",
+        runtimeSec: 3.1,
+        outputMeta: { filename: "clip2.mp4", mimeType: "video/mp4", effectiveSeed: 777888 },
+      },
+    ],
+    [
+      "job_oob_seed",
+      {
+        jobId: "job_oob_seed",
+        status: "completed",
+        progress: 100,
+        message: "Completed",
+        runtimeSec: 2.0,
+        effectiveSeed: 2147483648,
+        outputMeta: { filename: "clip3.mp4", mimeType: "video/mp4", effectiveSeed: 2147483648 },
+      },
+    ],
+  ]);
+
+  let capturedSubmitHeaders = null;
+  let capturedSubmitBody = Buffer.alloc(0);
+
+  const srv = http.createServer((req, res) => {
+    if (req.method === "POST" && req.url === "/v1/jobs") {
+      capturedSubmitHeaders = req.headers;
+      const chunks = [];
+      req.on("data", (c) => chunks.push(c));
+      req.on("end", () => {
+        capturedSubmitBody = Buffer.concat(chunks);
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ jobId: "job_flac_upload", status: "queued", deduplicated: false }));
+      });
+      return;
+    }
+    const m = /^\/v1\/jobs\/([^/?]+)$/.exec(req.url || "");
+    if (m && mockResponses.has(m[1])) {
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify(mockResponses.get(m[1])));
+      return;
+    }
+    res.writeHead(404);
+    res.end("{}");
+  });
+  await new Promise((resolve) => srv.listen(0, "127.0.0.1", resolve));
+  t.after(() => srv.close());
+  const port = srv.address().port;
+
+  const realClient = new RemoteWorkerClient({
+    url: `http://127.0.0.1:${port}`,
+    token: "tok_seed_test",
+  });
+  const pollTop = await realClient.pollJobUntilDone("job_top_seed", { pollIntervalMs: 50 });
+  assert.equal(pollTop.effectiveSeed, 2147483647);
+  const pollMeta = await realClient.pollJobUntilDone("job_meta_seed", { pollIntervalMs: 50 });
+  assert.equal(pollMeta.effectiveSeed, 777888);
+  const pollOob = await realClient.pollJobUntilDone("job_oob_seed", { pollIntervalMs: 50 });
+  assert.equal(pollOob.effectiveSeed, undefined, "Out-of-range effectiveSeed (> 2147483647) must be ignored");
+
+  // Real HTTP multipart submitJob with .flac refAudio verifies audio/flac Content-Type and raw bytes
+  const flacDir = makeTempDir("gf-flac-upload-");
+  t.after(() => fs.rmSync(flacDir, { recursive: true, force: true }));
+  const flacPath = path.join(flacDir, "voice_lock.flac");
+  const flacPayload = Buffer.from("fLaC-mock-voice-lock-audio-bytes");
+  fs.writeFileSync(flacPath, flacPayload);
+
+  const subFlac = await realClient.submitJob({
+    taskType: "minimax_h3_video",
+    idempotencyKey: "idem_flac_1",
+    params: { mode: "r2v", prompt: "voice continuity" },
+    files: { refAudio: flacPath },
+  });
+  assert.equal(subFlac.jobId, "job_flac_upload");
+  assert.match(String(capturedSubmitHeaders?.["content-type"] || ""), /^multipart\/form-data; boundary=/);
+  const bodyStr = capturedSubmitBody.toString("latin1");
+  assert.ok(
+    bodyStr.includes('Content-Disposition: form-data; name="refAudio"; filename="voice_lock.flac"'),
+    "Multipart upload must include refAudio .flac filename"
+  );
+  assert.ok(
+    bodyStr.includes("Content-Type: audio/flac\r\n\r\n"),
+    "Multipart upload for .flac refAudio must use Content-Type: audio/flac"
+  );
+  assert.ok(
+    capturedSubmitBody.includes(flacPayload),
+    "Multipart upload must contain exact .flac bytes"
+  );
+
+  // 2. FlowWorkflowRunner: h3_c1 (seed: null, outputs .mp4 + .flac + effectiveSeed) -> h3_c2 (refAudio wired from h3_c1.audio, explicit seed fallback)
+  const submittedJobs = [];
+  const mockFactory = () => ({
+    healthCheck: async () => ({
+      ok: true,
+      gpuName: "NVIDIA L4",
+      vramTotalGb: 24,
+      vramFreeGb: 20,
+      capabilities: ["minimax_h3"],
+      minimaxH3HardwareOk: true,
+    }),
+    submitJob: async ({ taskType, params, files }) => {
+      const idx = submittedJobs.length + 1;
+      const jobId = `rj_h3_${idx}`;
+      submittedJobs.push({ jobId, taskType, params, files: { ...files } });
+      return { jobId, status: "queued", deduplicated: false };
+    },
+    pollJobUntilDone: async (jobId) => {
+      if (jobId === "rj_h3_1") {
+        return {
+          jobId,
+          status: "completed",
+          progress: 100,
+          runtimeSec: 8,
+          effectiveSeed: 987654321,
+          outputMeta: {
+            filename: "h3_c1.mp4",
+            mimeType: "video/mp4",
+            hasAudio: true,
+            audioFilename: "h3_c1_voice.flac",
+            audioMimeType: "audio/flac",
+            effectiveSeed: 987654321,
+          },
+        };
+      }
+      // Second clip intentionally omits effectiveSeed to test explicit cfg.seed fallback
+      return {
+        jobId,
+        status: "completed",
+        progress: 100,
+        runtimeSec: 7,
+        outputMeta: {
+          filename: "h3_c2.mp4",
+          mimeType: "video/mp4",
+          hasAudio: true,
+          audioFilename: "h3_c2_voice.flac",
+          audioMimeType: "audio/flac",
+        },
+      };
+    },
+    downloadArtifact: async (jobId, destPath, { kind = "primary" } = {}) => {
+      fs.mkdirSync(path.dirname(destPath), { recursive: true });
+      const payload = Buffer.from(`${kind}:${jobId}:bytes`);
+      fs.writeFileSync(destPath, payload);
+      return {
+        path: destPath,
+        bytes: payload.length,
+        sha256: crypto.createHash("sha256").update(payload).digest("hex"),
+        mimeType: kind === "audio" ? "audio/flac" : "video/mp4",
+      };
+    },
+    cancelJob: async () => ({ ok: true }),
+    shutdown: async () => ({ ok: true }),
+  });
+
+  const { dir, workflowStore, runner } = setupRunnerEnv(t, {
+    remoteWorkerClientFactory: mockFactory,
+  });
+
+  const charPng = path.join(dir, "hero_ref.png");
+  fs.writeFileSync(charPng, Buffer.from("png-hero"));
+
+  const wf = workflowStore.saveWorkflow({
+    name: "H3 Seed Propagation & Cross-Clip Voice Lock",
+    nodes: [
+      { id: "m_ref", type: "media", position: { x: 0, y: 0 }, data: { config: { mediaPaths: [charPng], mode: "list" } } },
+      { id: "p1", type: "prompt", position: { x: 0, y: 180 }, data: { config: { text: "<Picture 1> speaks in rain" } } },
+      { id: "p2", type: "prompt", position: { x: 0, y: 360 }, data: { config: { text: "<Picture 1> replies calmly" } } },
+      {
+        id: "h3_c1",
+        type: "minimax_h3_video",
+        position: { x: 300, y: 60 },
+        data: { config: { mode: "r2v", durationSec: 5, resolution: "480p", stepsMode: "turbo_4", seed: null } },
+      },
+      {
+        id: "h3_c2",
+        type: "minimax_h3_video",
+        position: { x: 640, y: 180 },
+        data: { config: { mode: "r2v", durationSec: 5, resolution: "480p", stepsMode: "turbo_4", seed: 24680 } },
+      },
+    ],
+    edges: [
+      { id: "e1", source: "m_ref", sourceHandle: "images", target: "h3_c1", targetHandle: "refImages" },
+      { id: "e2", source: "p1", sourceHandle: "out", target: "h3_c1", targetHandle: "prompt" },
+      { id: "e3", source: "m_ref", sourceHandle: "images", target: "h3_c2", targetHandle: "refImages" },
+      { id: "e4", source: "p2", sourceHandle: "out", target: "h3_c2", targetHandle: "prompt" },
+      { id: "e5", source: "h3_c1", sourceHandle: "audio", target: "h3_c2", targetHandle: "refAudio" },
+    ],
+  });
+
+  const { run } = runner.startRun({ workflowId: wf.id });
+  const waited = await runner.waitForRun(run.id, { timeoutMs: 10000 });
+  assert.equal(waited.run.status, "completed", waited.run.error);
+
+  // h3_c1 propagated effectiveSeed=987654321 and downloaded .flac audio
+  const c1Out = waited.run.nodeStates.h3_c1.outputs;
+  assert.equal(c1Out.seed, 987654321);
+  assert.ok(c1Out.audio && c1Out.audio.endsWith(".flac"), `Expected .flac audio output, got ${c1Out.audio}`);
+  assert.equal(fs.existsSync(c1Out.audio), true);
+
+  // h3_c2 received h3_c1's exact .flac file as files.refAudio (cross-clip voice lock) and fell back to explicit seed 24680
+  assert.equal(submittedJobs.length, 2);
+  assert.equal(submittedJobs[0].files.refAudio, undefined);
+  assert.equal(submittedJobs[1].files.refAudio, c1Out.audio);
+  assert.equal(waited.run.nodeStates.h3_c2.outputs.seed, 24680);
+});

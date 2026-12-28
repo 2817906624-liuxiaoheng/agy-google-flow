@@ -160,6 +160,7 @@ test("presets are immutable, valid DAGs without forbidden step labels, and can b
     presets.map((p) => p.id),
     [
       "preset_minimax_h3_r2v",
+      "preset_minimax_h3_keyframe_drama",
       "preset_t2i_pick_i2v",
       "preset_first_last_frames",
       "preset_character_multiscene",
@@ -167,6 +168,34 @@ test("presets are immutable, valid DAGs without forbidden step labels, and can b
       "preset_mmd_motion_bgm",
     ]
   );
+
+  // Verify preset_minimax_h3_keyframe_drama structure (homogeneous i2v FL2VA + tail-frame relay + loudnessNormalize)
+  const dramaPreset = presets.find((p) => p.id === "preset_minimax_h3_keyframe_drama");
+  assert.ok(dramaPreset, "preset_minimax_h3_keyframe_drama must exist");
+  assert.equal(dramaPreset.nodes.length, 8);
+  assert.equal(dramaPreset.edges.length, 8);
+  assert.equal(dramaPreset.description.includes("·"), false);
+  const dramaH3Nodes = dramaPreset.nodes.filter((n) => n.type === "minimax_h3_video");
+  assert.equal(dramaH3Nodes.length, 2);
+  for (const h3n of dramaH3Nodes) {
+    assert.equal(h3n.data.config.mode, "i2v");
+    assert.equal(h3n.data.config.durationSec, 5);
+    assert.equal(h3n.data.config.seed, null);
+  }
+  const dramaFe = dramaPreset.nodes.find((n) => n.id === "fe_1");
+  assert.equal(dramaFe?.type, "frame_extract");
+  assert.equal(dramaFe?.data?.config?.mode, "last");
+  const dramaConcat = dramaPreset.nodes.find((n) => n.id === "concat_1");
+  assert.equal(dramaConcat?.data?.config?.loudnessNormalize, true);
+  assert.equal(dramaConcat?.data?.config?.transition, "none");
+  const dramaClone = wfStore.saveWorkflow({
+    duplicateFromId: "preset_minimax_h3_keyframe_drama",
+    name: "我的关键帧短剧",
+  });
+  assert.equal(dramaClone.isPreset, false);
+  assert.equal(dramaClone.nodes.length, 8);
+  assert.equal(dramaClone.edges.length, 8);
+  wfStore.deleteWorkflow(dramaClone.id);
 
   for (const preset of presets) {
     assert.equal(preset.isPreset, true);

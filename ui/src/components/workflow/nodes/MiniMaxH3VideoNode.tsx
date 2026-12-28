@@ -1,6 +1,6 @@
 import * as React from "react";
 import type { NodeProps } from "@xyflow/react";
-import { Film, Music, Play, Video } from "lucide-react";
+import { Film, Lock, Music, Play, Video, X } from "lucide-react";
 import { cn } from "../../../lib/cn";
 import { useI18n } from "../../../lib/i18n";
 import {
@@ -16,6 +16,8 @@ import type {
 } from "../../../lib/workflow-types";
 import { type RfWorkflowNode, useWorkflowRuntime } from "../../../lib/workflow-utils";
 import { WorkflowNodeShell } from "./WorkflowNodeShell";
+
+const MINIMAX_H3_MAX_SEED = 2147483647;
 
 const DURATION_OPTIONS = [
   { sec: 5, frames: 124, labelKey: "wfH3Dur5s" },
@@ -70,8 +72,19 @@ export const MiniMaxH3VideoNode: React.FC<NodeProps<RfWorkflowNode>> = ({
   const isLowVram = typeof vramTotal === "number" && Number.isFinite(vramTotal) && vramTotal < 20;
 
   const nodeState = runtime.activeRun?.nodeStates?.[id];
+  const isRunning = nodeState?.status === "running";
   const outVideo = typeof nodeState?.outputs?.video === "string" ? nodeState.outputs.video : "";
   const outAudio = typeof nodeState?.outputs?.audio === "string" ? nodeState.outputs.audio : "";
+  const rawOutSeed = nodeState?.outputs?.seed;
+  const lastSeed =
+    typeof rawOutSeed === "number" &&
+    Number.isSafeInteger(rawOutSeed) &&
+    rawOutSeed >= 0 &&
+    rawOutSeed <= MINIMAX_H3_MAX_SEED
+      ? rawOutSeed
+      : null;
+  const hasExplicitSeed = cfg.seed !== null && cfg.seed !== undefined;
+  const canLockLastSeed = !isRunning && lastSeed !== null && !hasExplicitSeed;
 
   React.useEffect(() => {
     if (outVideo) {
@@ -307,21 +320,63 @@ export const MiniMaxH3VideoNode: React.FC<NodeProps<RfWorkflowNode>> = ({
 
         <div className="wf-field">
           <label>{t("wfSeedLabel")}</label>
-          <input
-            type="number"
-            className="wf-input-sm"
-            value={seedVal}
-            placeholder={t("wfSeedPlaceholder")}
-            disabled={runtime.isPreset}
-            onChange={(e) => {
-              const raw = e.target.value.trim();
-              const parsed = raw === "" ? null : Math.trunc(Number(raw));
-              runtime.onUpdateNodeConfig(id, (prev) => ({
-                ...prev,
-                seed: parsed !== null && Number.isFinite(parsed) ? parsed : null,
-              }));
-            }}
-          />
+          <div className="wf-seed-row">
+            <input
+              type="number"
+              className="wf-input-sm"
+              min={0}
+              max={MINIMAX_H3_MAX_SEED}
+              value={seedVal}
+              placeholder={t("wfSeedPlaceholder")}
+              disabled={runtime.isPreset || isRunning}
+              onChange={(e) => {
+                const raw = e.target.value.trim();
+                const parsed = raw === "" ? null : Math.trunc(Number(raw));
+                const clamped =
+                  parsed !== null && Number.isFinite(parsed)
+                    ? Math.max(0, Math.min(MINIMAX_H3_MAX_SEED, parsed))
+                    : null;
+                runtime.onUpdateNodeConfig(id, (prev) => ({
+                  ...prev,
+                  seed: clamped,
+                }));
+              }}
+            />
+            {canLockLastSeed ? (
+              <button
+                type="button"
+                className="btn btn-xs wf-seed-action-btn tabular-nums"
+                disabled={runtime.isPreset || isRunning}
+                title={t("wfH3LockLastSeedTitle", { seed: lastSeed })}
+                aria-label={t("wfH3LockLastSeed", { seed: lastSeed })}
+                onClick={() =>
+                  runtime.onUpdateNodeConfig(id, (prev) => ({
+                    ...prev,
+                    seed: lastSeed,
+                  }))
+                }
+              >
+                <Lock size={11} strokeWidth={2} aria-hidden="true" />
+                <span>{t("wfH3LockLastSeed", { seed: lastSeed })}</span>
+              </button>
+            ) : hasExplicitSeed ? (
+              <button
+                type="button"
+                className="btn btn-xs btn-ghost wf-seed-action-btn"
+                disabled={runtime.isPreset || isRunning}
+                title={t("wfH3UnlockSeed")}
+                aria-label={t("wfH3UnlockSeed")}
+                onClick={() =>
+                  runtime.onUpdateNodeConfig(id, (prev) => ({
+                    ...prev,
+                    seed: null,
+                  }))
+                }
+              >
+                <X size={11} strokeWidth={2} aria-hidden="true" />
+              </button>
+            ) : null}
+          </div>
         </div>
 
         <label className="wf-checkbox-row">

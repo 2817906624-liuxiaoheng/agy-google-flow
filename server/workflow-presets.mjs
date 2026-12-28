@@ -79,6 +79,130 @@ const RAW_PRESETS = [
     ],
   },
   {
+    id: "preset_minimax_h3_keyframe_drama",
+    name: "MiniMax-H3 关键帧先行连续短剧 (FL2VA)",
+    description:
+      "上传首镜关键帧并以末帧自动接力续拍两段 5 秒同族 FL2VA 镜头，免 33B 模型切换开销，最后经响度均衡拼接成片。",
+    nodes: [
+      {
+        id: "kf_1",
+        type: "media",
+        position: { x: 40, y: 40 },
+        data: {
+          label: "首镜关键帧",
+          config: {
+            mediaPaths: [],
+            mode: "single",
+            placeholderFilenames: ["shot1-keyframe.png"],
+          },
+        },
+      },
+      {
+        id: "p1",
+        type: "prompt",
+        position: { x: 40, y: 380 },
+        data: {
+          label: "镜头 A 提示词",
+          config: {
+            text: "2D anime cinematic shot, the protagonist turns slowly toward the neon-lit rain window as wind ripples her coat, subtle camera push-in with gentle rain ambience and soft footsteps",
+          },
+        },
+      },
+      {
+        id: "h3_1",
+        type: "minimax_h3_video",
+        position: { x: 400, y: 120 },
+        data: {
+          label: "MiniMax-H3 镜头 A",
+          config: {
+            mode: "i2v",
+            prompt: "",
+            resolution: "480p",
+            durationSec: 5,
+            stepsMode: "turbo_4",
+            latentUpscale: false,
+            precompress: true,
+            seed: null,
+          },
+        },
+      },
+      {
+        id: "fe_1",
+        type: "frame_extract",
+        position: { x: 780, y: 80 },
+        data: {
+          label: "抽取末帧接力",
+          config: {
+            mode: "last",
+            percent: 50,
+          },
+        },
+      },
+      {
+        id: "p2",
+        type: "prompt",
+        position: { x: 780, y: 460 },
+        data: {
+          label: "镜头 B 续拍提示词",
+          config: {
+            text: "Seamless continuation from the previous frame, she steps onto the wet balcony and looks up at the glowing skyline as camera smoothly orbits around her, distant city hum and rain",
+          },
+        },
+      },
+      {
+        id: "h3_2",
+        type: "minimax_h3_video",
+        position: { x: 1140, y: 160 },
+        data: {
+          label: "MiniMax-H3 镜头 B",
+          config: {
+            mode: "i2v",
+            prompt: "",
+            resolution: "480p",
+            durationSec: 5,
+            stepsMode: "turbo_4",
+            latentUpscale: false,
+            precompress: true,
+            seed: null,
+          },
+        },
+      },
+      {
+        id: "concat_1",
+        type: "video_concat",
+        position: { x: 1520, y: 120 },
+        data: {
+          label: "响度均衡拼接",
+          config: {
+            slots: ["clip_1", "clip_2"],
+            transition: "none",
+            transitionDuration: 0.5,
+            loudnessNormalize: true,
+          },
+        },
+      },
+      {
+        id: "out_1",
+        type: "output",
+        position: { x: 1900, y: 160 },
+        data: {
+          label: "连续短剧成片",
+          config: { label: "连续短剧成片" },
+        },
+      },
+    ],
+    edges: [
+      { id: "e_kf1_h3_1", source: "kf_1", sourceHandle: "image", target: "h3_1", targetHandle: "startFrame" },
+      { id: "e_p1_h3_1", source: "p1", sourceHandle: "out", target: "h3_1", targetHandle: "prompt" },
+      { id: "e_h3_1_fe1", source: "h3_1", sourceHandle: "video", target: "fe_1", targetHandle: "video" },
+      { id: "e_fe1_h3_2", source: "fe_1", sourceHandle: "frame", target: "h3_2", targetHandle: "startFrame" },
+      { id: "e_p2_h3_2", source: "p2", sourceHandle: "out", target: "h3_2", targetHandle: "prompt" },
+      { id: "e_h3_1_concat", source: "h3_1", sourceHandle: "video", target: "concat_1", targetHandle: "clip_1" },
+      { id: "e_h3_2_concat", source: "h3_2", sourceHandle: "video", target: "concat_1", targetHandle: "clip_2" },
+      { id: "e_concat_out", source: "concat_1", sourceHandle: "video", target: "out_1", targetHandle: "media" },
+    ],
+  },
+  {
     id: "preset_t2i_pick_i2v",
     name: "文生图 → 选图 → 图生视频",
     description:

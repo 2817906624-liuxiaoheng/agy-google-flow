@@ -500,7 +500,7 @@ export const MinimaxH3VideoConfigSchema = z
     stepsMode: z.enum(["turbo_4", "turbo_8", "native_20"]).default("turbo_4"),
     latentUpscale: z.boolean().default(false),
     precompress: z.boolean().default(true),
-    seed: z.number().int().nullable().default(null),
+    seed: z.number().int().min(0).max(2147483647).nullable().default(null),
   })
   .default({
     mode: "r2v",

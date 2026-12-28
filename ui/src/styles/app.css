@@ -5229,6 +5229,35 @@
     min-height: 28px;
   }
 
+  .wf-seed-row {
+    display: flex;
+    align-items: center;
+    gap: 5px;
+    min-width: 0;
+  }
+
+  .wf-seed-row > .wf-input-sm {
+    flex: 1 1 0;
+    min-width: 72px;
+  }
+
+  .wf-seed-action-btn {
+    flex-shrink: 0;
+    max-width: 156px;
+    min-width: 0;
+  }
+
+  .wf-seed-action-btn > svg {
+    flex-shrink: 0;
+  }
+
+  .wf-seed-action-btn > span {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
   .wf-seg-row {
     display: flex;
     align-items: center;

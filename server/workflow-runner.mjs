@@ -2510,12 +2510,29 @@ export class FlowWorkflowRunner {
         };
       }
       if (taskType === "minimax_h3_video") {
+        const rawEffectiveSeed =
+          jobStatus?.effectiveSeed !== undefined && jobStatus?.effectiveSeed !== null
+            ? jobStatus.effectiveSeed
+            : jobStatus?.outputMeta?.effectiveSeed;
+        const effectiveSeed =
+          typeof rawEffectiveSeed === "number" &&
+          Number.isSafeInteger(rawEffectiveSeed) &&
+          rawEffectiveSeed >= 0 &&
+          rawEffectiveSeed <= 2147483647
+            ? rawEffectiveSeed
+            : typeof cfg.seed === "number" &&
+                Number.isSafeInteger(cfg.seed) &&
+                cfg.seed >= 0 &&
+                cfg.seed <= 2147483647
+              ? cfg.seed
+              : null;
         return {
           kind: "completed",
           jobId: remoteJobId,
           outputs: {
             video: destPath,
             ...(audioDestPath ? { audio: audioDestPath } : {}),
+            ...(effectiveSeed !== null ? { seed: effectiveSeed } : {}),
             jobId: remoteJobId,
           },
         };

@@ -1249,10 +1249,10 @@ test("Google Flow Studio Workflow Canvas UI acceptance suite", async (t) => {
     assert.equal(await frame.locator("#composer-slot").count(), 0);
     await frame.locator('[data-wf-node-type="media"] img[alt="gal_1.png"]').waitFor({ state: "visible" });
 
-    // 4b. Built-in 6 presets modal -> preview -> clone preset to editable workflow
+    // 4b. Built-in 7 presets modal -> preview -> clone preset to editable workflow
     await frame.locator("#btn-wf-presets").click();
     await frame.locator("#wf-presets-modal").waitFor({ state: "visible" });
-    assert.equal(await frame.locator("#wf-presets-modal [data-preset-card]").count(), 6, "Must render all 6 built-in presets");
+    assert.equal(await frame.locator("#wf-presets-modal [data-preset-card]").count(), 7, "Must render all 7 built-in presets");
     for (const p of PRESETS) {
       assert.equal(await frame.locator(`[data-preset-card="${p.id}"]`).count(), 1);
     }
@@ -3054,6 +3054,244 @@ test("Google Flow Studio Workflow Canvas UI acceptance suite", async (t) => {
     const inv = await inspectFrameInvariants(contentFrame);
     assert.equal(inv.overflowX, false);
     assert.deepEqual(inv.overlaps, []);
+    assert.deepEqual(errors, []);
+    await context.close();
+  });
+
+  // 13. Phase 2 preset_minimax_h3_keyframe_drama in Presets modal + MiniMaxH3VideoNode one-click Lock Seed button
+  await t.test("preset_minimax_h3_keyframe_drama modal/load and MiniMaxH3VideoNode one-click Lock Seed button (zh-CN & en, 0 middle dots)", async () => {
+    const context = await browser.newContext({ viewport: { width: 1280, height: 860 } });
+    const page = await context.newPage();
+    const errors = await attachErrorListeners(page);
+
+    const h3SeedWf = {
+      id: "wf_h3_seed_lock",
+      name: "H3 Seed Lock Flow",
+      description: "",
+      isPreset: false,
+      nodes: [
+        {
+          id: "h3_lock_node",
+          type: "minimax_h3_video",
+          position: { x: 80, y: 80 },
+          data: {
+            label: "MiniMax-H3 抽卡节点",
+            config: {
+              mode: "i2v",
+              prompt: "anime sunset breeze",
+              resolution: "480p",
+              durationSec: 5,
+              stepsMode: "turbo_4",
+              latentUpscale: false,
+              precompress: true,
+              seed: null,
+            },
+          },
+        },
+        {
+          id: "h3_running_stale",
+          type: "minimax_h3_video",
+          position: { x: 460, y: 80 },
+          data: {
+            label: "运行中随机节点",
+            config: {
+              mode: "i2v",
+              prompt: "running clip",
+              resolution: "480p",
+              durationSec: 5,
+              stepsMode: "turbo_4",
+              latentUpscale: false,
+              precompress: true,
+              seed: null,
+            },
+          },
+        },
+        {
+          id: "h3_running_locked",
+          type: "minimax_h3_video",
+          position: { x: 840, y: 80 },
+          data: {
+            label: "运行中锁种节点",
+            config: {
+              mode: "i2v",
+              prompt: "running locked clip",
+              resolution: "480p",
+              durationSec: 5,
+              stepsMode: "turbo_4",
+              latentUpscale: false,
+              precompress: true,
+              seed: 777,
+            },
+          },
+        },
+      ],
+      edges: [],
+      createdAt: "2026-12-28T00:00:00.000Z",
+      updatedAt: "2026-12-28T00:00:00.000Z",
+    };
+
+    const h3CompletedRun = {
+      id: "wfrun_h3_seed_1",
+      workflowId: h3SeedWf.id,
+      workflowName: h3SeedWf.name,
+      projectId: "proj_1",
+      granularity: "full",
+      startNodeId: null,
+      force: false,
+      status: "running",
+      waitingNodeId: null,
+      error: "",
+      errorCode: null,
+      nodeStates: {
+        h3_lock_node: {
+          status: "completed",
+          cached: false,
+          fingerprint: "fp_h3_seed_1",
+          outputs: {
+            seed: 2147483647,
+          },
+        },
+        h3_running_stale: {
+          status: "running",
+          cached: false,
+          fingerprint: "fp_h3_seed_2",
+          outputs: {
+            seed: 12345,
+          },
+        },
+        h3_running_locked: {
+          status: "running",
+          cached: false,
+          fingerprint: "fp_h3_seed_3",
+          outputs: {},
+        },
+      },
+      createdAt: "2026-12-28T00:01:00.000Z",
+      updatedAt: "2026-12-28T00:01:10.000Z",
+    };
+
+    await page.goto(server.url);
+    await page.exposeFunction("__handleToolCall", async (name, args) => {
+      if (name === "get_state") {
+        return { content: [{ type: "text", text: "ok" }], structuredContent: defaultStatePayload({ jobs: [] }) };
+      }
+      if (name === "flow_list_models") return defaultModelsResponse();
+      if (name === "flow_list_workflows") {
+        return {
+          content: [{ type: "text", text: "ok" }],
+          structuredContent: { ok: true, presets: PRESETS, workflows: [h3SeedWf] },
+        };
+      }
+      if (name === "list_workflow_runs") {
+        const list = args?.workflowId === h3SeedWf.id ? [h3CompletedRun] : [];
+        return { content: [{ type: "text", text: "ok" }], structuredContent: { ok: true, runs: list } };
+      }
+      return { content: [{ type: "text", text: "ok" }], structuredContent: { ok: true } };
+    });
+
+    await page.evaluate(() => window.__mountStudio());
+    const frame = page.frameLocator("#studio-frame");
+    const frameHandle = await page.$("#studio-frame");
+    const contentFrame = await frameHandle.contentFrame();
+
+    await frame.locator("#btn-view-workflow").click();
+    const h3Node = frame.locator('[data-wf-node-id="h3_lock_node"]');
+    await h3Node.waitFor({ state: "visible" });
+
+    // 1. One-click Lock Seed button with 10-digit max seed (2147483647) in zh-CN + layout bounds check
+    const lockBtnZh = h3Node.getByRole("button", { name: "锁定 2147483647" });
+    await lockBtnZh.waitFor({ state: "visible" });
+    const h3ZhText = (await h3Node.innerText()) || "";
+    assert.equal(h3ZhText.includes("·"), false, `zh-CN MiniMaxH3VideoNode must not contain middle dot: ${h3ZhText}`);
+
+    // Verify 10-digit max seed row stays strictly within .wf-node-card & .wf-node-body bounds without horizontal overflow or icon clipping
+    const seedBounds = await h3Node.evaluate((el) => {
+      const card = el.closest(".wf-node-card") || el;
+      const body = el.querySelector(".wf-node-body") || card;
+      const row = el.querySelector(".wf-seed-row");
+      const input = row.querySelector('input[type="number"]');
+      const btn = el.querySelector(".wf-seed-action-btn");
+      const svg = btn?.querySelector("svg");
+      const span = btn?.querySelector("span");
+      const cardRect = card.getBoundingClientRect();
+      const rowRect = row.getBoundingClientRect();
+      const inputRect = input.getBoundingClientRect();
+      const btnRect = btn.getBoundingClientRect();
+      const svgRect = svg.getBoundingClientRect();
+      return {
+        bodyOverflow: body.scrollWidth > body.clientWidth + 1,
+        rowOverflow: row.scrollWidth > row.clientWidth + 1,
+        spanTruncated: span ? span.scrollWidth > span.clientWidth + 1 : false,
+        rowWithinCard: rowRect.left >= cardRect.left - 1 && rowRect.right <= cardRect.right + 1,
+        btnWithinRow: btnRect.right <= rowRect.right + 1,
+        noInputBtnOverlap: inputRect.right <= btnRect.left + 1,
+        svgWidth: svgRect.width,
+      };
+    });
+    assert.equal(seedBounds.bodyOverflow, false, `Node body overflowed with 10-digit seed: ${JSON.stringify(seedBounds)}`);
+    assert.equal(seedBounds.rowOverflow, false, `Seed row overflowed with 10-digit seed: ${JSON.stringify(seedBounds)}`);
+    assert.equal(seedBounds.spanTruncated, false, `10-digit seed label truncated unexpectedly: ${JSON.stringify(seedBounds)}`);
+    assert.equal(seedBounds.rowWithinCard, true, `Seed row exceeded card bounds: ${JSON.stringify(seedBounds)}`);
+    assert.equal(seedBounds.btnWithinRow, true, `Lock button exceeded row bounds: ${JSON.stringify(seedBounds)}`);
+    assert.equal(seedBounds.noInputBtnOverlap, true, `Seed input and Lock button overlapped: ${JSON.stringify(seedBounds)}`);
+    assert.ok(seedBounds.svgWidth >= 8, `Lock icon should remain unclipped: ${JSON.stringify(seedBounds)}`);
+
+    // Verify running nodes disable seed input, hide stale Lock Seed button, and disable Unlock button
+    const runningStaleNode = frame.locator('[data-wf-node-id="h3_running_stale"]');
+    await runningStaleNode.waitFor({ state: "visible" });
+    assert.equal(await runningStaleNode.locator('.wf-seed-row input[type="number"]').isDisabled(), true);
+    assert.equal(
+      await runningStaleNode.locator(".wf-seed-action-btn").count(),
+      0,
+      "Stale Lock Seed button must be hidden while node is running"
+    );
+
+    const runningLockedNode = frame.locator('[data-wf-node-id="h3_running_locked"]');
+    await runningLockedNode.waitFor({ state: "visible" });
+    assert.equal(await runningLockedNode.locator('.wf-seed-row input[type="number"]').isDisabled(), true);
+    assert.equal(await runningLockedNode.getByRole("button", { name: "清除锁定种子" }).isDisabled(), true);
+
+    // Click Lock Seed -> input becomes 2147483647, Lock button hides, Unlock button appears
+    await lockBtnZh.click();
+    const seedInput = h3Node.locator('.wf-seed-row input[type="number"]');
+    assert.equal(await seedInput.inputValue(), "2147483647");
+    assert.equal(await lockBtnZh.count(), 0);
+    const unlockBtnZh = h3Node.getByRole("button", { name: "清除锁定种子" });
+    await unlockBtnZh.waitFor({ state: "visible" });
+
+    // Typing an out-of-range integer clamps cleanly to 2147483647
+    await seedInput.fill("9999999999");
+    assert.equal(await seedInput.inputValue(), "2147483647");
+
+    // Click Unlock -> input clears, Lock button returns
+    await unlockBtnZh.click();
+    assert.equal(await seedInput.inputValue(), "");
+    await lockBtnZh.waitFor({ state: "visible" });
+
+    // Switch to English -> Lock button updates to "Lock 2147483647" with 0 middle dots
+    await page.evaluate(() => {
+      window.__pushToolResult({ settings: { language: "en" } });
+    });
+    const lockBtnEn = h3Node.getByRole("button", { name: "Lock 2147483647" });
+    await lockBtnEn.waitFor({ state: "visible" });
+    const h3EnText = (await h3Node.innerText()) || "";
+    assert.equal(h3EnText.includes("·"), false, `en MiniMaxH3VideoNode must not contain middle dot: ${h3EnText}`);
+
+    // 2. Presets modal displays preset_minimax_h3_keyframe_drama cleanly & loads with 0 overlaps/overflow
+    await frame.locator("#btn-wf-presets").click();
+    await frame.locator("#wf-presets-modal").waitFor({ state: "visible" });
+    const dramaCard = frame.locator('#wf-presets-modal [data-preset-card="preset_minimax_h3_keyframe_drama"]');
+    await dramaCard.waitFor({ state: "visible" });
+    const dramaCardText = (await dramaCard.innerText()) || "";
+    assert.equal(dramaCardText.includes("·"), false, `preset_minimax_h3_keyframe_drama card must not contain middle dot: ${dramaCardText}`);
+    await frame.locator('[data-preview-preset="preset_minimax_h3_keyframe_drama"]').click();
+    await frame.locator("#wf-presets-modal").waitFor({ state: "detached" });
+    await frame.locator('[data-wf-node-id="h3_2"]').waitFor({ state: "visible" });
+
+    const inv = await inspectFrameInvariants(contentFrame);
+    assert.equal(inv.overflowX, false);
+    assert.deepEqual(inv.overlaps, []);
+    assert.deepEqual(inv.badStepMatches, []);
     assert.deepEqual(errors, []);
     await context.close();
   });

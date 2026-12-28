@@ -639,6 +639,14 @@ test("MiniMax-H3 dual-directory isolation, single-process VRAM mutex, NORMAL_VRA
     /except JobCancelledError:\s*\n\s*raise\s*\n\s*except Exception as exc:/,
     "_generate_openpose_control_video must re-raise JobCancelledError before catching Exception"
   );
+  // v1.4 Phase 2: true random seed + effectiveSeed returned in outputMeta and /v1/jobs/{job_id}
+  assert.ok(
+    cell3Src.includes("def resolve_minimax_h3_seed(") &&
+      cell3Src.includes("secrets.randbelow(_MINIMAX_H3_MAX_SEED) + 1") &&
+      cell3Src.includes('"effectiveSeed": effective_seed') &&
+      cell3Src.includes('resp_payload["effectiveSeed"] = meta_obj["effectiveSeed"]'),
+    "Cell 3 must resolve true random MiniMax-H3 seeds and return effectiveSeed in outputMeta & /v1/jobs/{job_id}"
+  );
 
   // AST-extracted real Python subprocess behavior tests for Cell 2 (filter_h3_requirements_lines + check_minimax_h3_hardware)
   const cell2PyTest = `
@@ -722,6 +730,7 @@ wanted = {
     "select_minimax_h3_weights",
     "align_minimax_h3_frames",
     "resolve_minimax_h3_resolution",
+    "resolve_minimax_h3_seed",
     "build_minimax_h3_motion_prompt",
     "build_minimax_h3_ref2va_workflow",
     "build_minimax_h3_fl2va_workflow",
@@ -731,9 +740,12 @@ wanted = {
     "_infer_h3_video_portrait",
     "_compute_h3_ref_video_frames",
 }
-ns = {"Any": Any, "Path": Path, "re": re, "shutil": __import__("shutil"), "subprocess": __import__("subprocess")}
+ns = {"Any": Any, "Path": Path, "re": re, "secrets": __import__("secrets"), "shutil": __import__("shutil"), "subprocess": __import__("subprocess")}
 for node in tree.body:
     if isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name) and node.target.id == "_H3_AUDIO_MIME_BY_EXT":
+        mod = ast.Module(body=[node], type_ignores=[])
+        exec(compile(mod, "<cell3>", "exec"), ns)
+    elif isinstance(node, ast.Assign) and any(isinstance(t, ast.Name) and t.id == "_MINIMAX_H3_MAX_SEED" for t in node.targets):
         mod = ast.Module(body=[node], type_ignores=[])
         exec(compile(mod, "<cell3>", "exec"), ns)
     elif isinstance(node, ast.FunctionDef) and node.name in wanted:
@@ -817,7 +829,31 @@ for preset, exp in [("480p", (864, 480)), ("576p", (1024, 576)), ("768p", (1344,
     assert (pw, ph) == (exp[1], exp[0])
     assert pw % 32 == 0 and ph % 32 == 0
 
-# 5. build_minimax_h3_motion_prompt
+# 5. resolve_minimax_h3_seed (true random on None/empty, explicit int/string, clamping, clear error on non-integers)
+seed_fn = ns["resolve_minimax_h3_seed"]
+rand_samples = {seed_fn(None) for _ in range(16)}
+assert len(rand_samples) > 1, f"Expected true random seeds, got constant: {rand_samples}"
+for s in rand_samples:
+    assert isinstance(s, int) and 1 <= s <= 2147483647, f"Random seed out of range: {s}"
+blank_samples = {seed_fn("   ") for _ in range(8)}
+assert all(isinstance(s, int) and 1 <= s <= 2147483647 for s in blank_samples)
+assert seed_fn(0) == 0
+assert seed_fn(42) == 42
+assert seed_fn(2147483647) == 2147483647
+assert seed_fn("987654") == 987654
+assert seed_fn(" 0 ") == 0
+assert seed_fn(-10) == 0
+assert seed_fn(9999999999) == 2147483647
+assert seed_fn(123.0) == 123
+for bad_seed in ["abc", "12.5", 1.5, True, False, [], {}]:
+    raised_bad = False
+    try:
+        seed_fn(bad_seed)
+    except ValueError:
+        raised_bad = True
+    assert raised_bad, f"Expected ValueError for bad seed {bad_seed!r}"
+
+# 5b. build_minimax_h3_motion_prompt
 prompt_fn = ns["build_minimax_h3_motion_prompt"]
 mp = prompt_fn("cyberpunk neon lighting", ref_count=3)
 assert "<Video 1>" in mp
@@ -1017,6 +1053,23 @@ wf_fl20 = build_fl2v(
 assert "6" not in wf_fl20
 assert wf_fl20["30"]["inputs"]["model"] == ["1", 0]
 assert wf_fl20["32"]["inputs"]["steps"] == 20
+
+# 8b. Workflow builders with seed=None generate genuine random noise_seed & max-seed Pass2 wraps safely
+wf_rand_a = build_r2v(prompt="rand a", dit_filename="d.safetensors", seed=None)
+wf_rand_b = build_r2v(prompt="rand b", dit_filename="d.safetensors", seed=None)
+ns_a = wf_rand_a["33"]["inputs"]["noise_seed"]
+ns_b = wf_rand_b["33"]["inputs"]["noise_seed"]
+assert isinstance(ns_a, int) and 1 <= ns_a <= 2147483647
+assert isinstance(ns_b, int) and 1 <= ns_b <= 2147483647
+wf_max_seed = build_fl2v(
+    prompt="max seed upscale",
+    dit_filename="d.safetensors",
+    first_frame_filename="first.png",
+    seed=2147483647,
+    latent_upscale=True,
+)
+assert wf_max_seed["33"]["inputs"]["noise_seed"] == 2147483647
+assert wf_max_seed["38"]["inputs"]["noise_seed"] == 1
 
 # 9. P2-6: _resolve_h3_audio_mime_type standard mapping
 mime_fn = ns["_resolve_h3_audio_mime_type"]
