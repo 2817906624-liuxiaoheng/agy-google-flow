@@ -142,8 +142,6 @@ export const MiniMaxH3VideoNode: React.FC<NodeProps<RfWorkflowNode>> = ({
       ]}
     >
       <div className="wf-form-grid nodrag nopan">
-        <div className="wf-node-hint-banner">{t("wfH3Hint")}</div>
-
         {isLowVram ? (
           <div className="wf-node-err-banner" role="alert">
             {t("wfMotionH3UnsupportedGpuWarn", { vram: Number(vramTotal).toFixed(1) })}
@@ -305,9 +303,6 @@ export const MiniMaxH3VideoNode: React.FC<NodeProps<RfWorkflowNode>> = ({
               );
             })}
           </div>
-          {mode === "r2v" ? (
-            <div className="wf-mini-hint">{t("wfH3R2vTurbo8Note")}</div>
-          ) : null}
         </div>
 
         <div className="wf-field">

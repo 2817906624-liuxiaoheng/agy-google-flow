@@ -159,13 +159,6 @@ export const MotionTransferNode: React.FC<NodeProps<RfWorkflowNode>> = ({
       outputs={[{ id: "video", label: t("wfPortVideo"), portType: "video" }]}
     >
       <div className="wf-form-grid nodrag nopan">
-        <div className="wf-node-hint-banner">
-          {isH3
-            ? t("wfMotionMinimaxH3Hint")
-            : engine === "steadydancer"
-              ? t("wfMotionSteadyHint")
-              : t("wfMotionL4Hint")}
-        </div>
         {isLowVram ? (
           <div
             className={isH3 ? "wf-node-err-banner" : "wf-node-warn-banner"}
@@ -662,7 +655,7 @@ export const MotionTransferNode: React.FC<NodeProps<RfWorkflowNode>> = ({
         ) : null}
 
         {engine === "wan22_animate" ? (
-          <label className="wf-checkbox-row">
+          <label className="wf-checkbox-row" title={t("wfMotionRetargetPoseHint")}>
             <input
               type="checkbox"
               checked={retargetPose}

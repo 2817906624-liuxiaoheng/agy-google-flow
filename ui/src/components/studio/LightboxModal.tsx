@@ -268,46 +268,46 @@ export const LightboxModal: React.FC<LightboxModalProps> = ({
             {job ? (
               <div className="lightbox-param-tags">
                 {job.mode ? (
-                  <span className="badge badge-muted">
+                  <span className="lightbox-meta-item">
                     {job.mode === "video" ? t("modeVideo") : t("modeImage")}
                   </span>
                 ) : null}
                 {job.model ? (
-                  <span className="badge badge-muted">{job.model}</span>
+                  <span className="lightbox-meta-item">{job.model}</span>
                 ) : null}
                 {job.aspectRatio ? (
-                  <span className="badge badge-muted tabular-nums">{job.aspectRatio}</span>
+                  <span className="lightbox-meta-item tabular-nums">{job.aspectRatio}</span>
                 ) : null}
                 {job.mode === "image" &&
                 supportsImageResolution(job.model || "") &&
                 job.resolution ? (
-                  <span className="badge badge-muted">
+                  <span className="lightbox-meta-item">
                     {job.resolution.toUpperCase()}
                   </span>
                 ) : null}
                 {job.mode === "image" && thinkingLabel ? (
-                  <span className="badge badge-muted">
+                  <span className="lightbox-meta-item">
                     {t("thinkingPrefix")}
                     {thinkingLabel}
                   </span>
                 ) : null}
                 {job.mode === "video" && job.videoMode ? (
-                  <span className="badge badge-muted">
+                  <span className="lightbox-meta-item">
                     {job.videoMode === "ingredients" ? t("videoIngredients") : t("videoFrames")}
                   </span>
                 ) : null}
                 {job.mode === "video" &&
                 supportsVideoResolution(job.model || "") &&
                 job.resolution ? (
-                  <span className="badge badge-muted">{job.resolution}</span>
+                  <span className="lightbox-meta-item">{job.resolution}</span>
                 ) : null}
                 {job.mode === "video" &&
                 getVideoDurationControlKind(job.model || "") !== "none" &&
                 job.duration ? (
-                  <span className="badge badge-muted tabular-nums">{job.duration}s</span>
+                  <span className="lightbox-meta-item tabular-nums">{job.duration}s</span>
                 ) : null}
                 {typeof job.creditsCost === "number" && job.creditsCost > 0 ? (
-                  <span className="badge badge-muted tabular-nums">
+                  <span className="lightbox-meta-item tabular-nums">
                     <Sparkles size={11} strokeWidth={1.75} aria-hidden="true" />
                     <span>
                       {job.creditsCost} {t("creditsUnit")}
@@ -315,7 +315,7 @@ export const LightboxModal: React.FC<LightboxModalProps> = ({
                   </span>
                 ) : null}
                 {job.createdAt ? (
-                  <span className="badge badge-muted tabular-nums">
+                  <span className="lightbox-meta-item tabular-nums">
                     {formatTime(job.createdAt)}
                   </span>
                 ) : null}

@@ -42,8 +42,7 @@ export interface AiDirectorModalProps {
 interface ProjectTypeMeta {
   id: DirectorProjectType;
   titleKey: I18nKey;
-  subKey: I18nKey;
-  Icon: React.FC<{ size?: number; strokeWidth?: number }>;
+  Icon: React.FC<{ size?: number; strokeWidth?: number; "aria-hidden"?: boolean }>;
   defaultStyleKey: StylePresetKey;
   defaultAudio: DirectorAudioLang;
 }
@@ -91,7 +90,6 @@ const PROJECT_TYPES: ProjectTypeMeta[] = [
   {
     id: "anime_short",
     titleKey: "aiDirectorTypeAnimeTitle",
-    subKey: "aiDirectorTypeAnimeSub",
     Icon: Sparkles,
     defaultStyleKey: "kyoani_2d",
     defaultAudio: "ja",
@@ -99,7 +97,6 @@ const PROJECT_TYPES: ProjectTypeMeta[] = [
   {
     id: "music_mv",
     titleKey: "aiDirectorTypeMvTitle",
-    subKey: "aiDirectorTypeMvSub",
     Icon: Music,
     defaultStyleKey: "cyberpunk_neon",
     defaultAudio: "bgm_only",
@@ -107,7 +104,6 @@ const PROJECT_TYPES: ProjectTypeMeta[] = [
   {
     id: "motion_transfer",
     titleKey: "aiDirectorTypeMotionTitle",
-    subKey: "aiDirectorTypeMotionSub",
     Icon: Activity,
     defaultStyleKey: "kyoani_2d",
     defaultAudio: "bgm_only",
@@ -115,7 +111,6 @@ const PROJECT_TYPES: ProjectTypeMeta[] = [
   {
     id: "cinematic_short",
     titleKey: "aiDirectorTypeCinemaTitle",
-    subKey: "aiDirectorTypeCinemaSub",
     Icon: Video,
     defaultStyleKey: "live_35mm",
     defaultAudio: "zh",
@@ -385,7 +380,6 @@ export const AiDirectorModal: React.FC<AiDirectorModalProps> = ({
             <Clapperboard size={15} strokeWidth={1.9} aria-hidden="true" />
             <span>{t("aiDirectorTitle")}</span>
           </h2>
-          <p className="ai-director-subtitle">{t("aiDirectorSubtitle")}</p>
         </div>
         <button
           className="modal-close-btn"
@@ -409,7 +403,7 @@ export const AiDirectorModal: React.FC<AiDirectorModalProps> = ({
             role="group"
             aria-label={t("aiDirectorProjectTypeLabel")}
           >
-            {PROJECT_TYPES.map(({ id, titleKey, subKey, Icon }) => {
+            {PROJECT_TYPES.map(({ id, titleKey, Icon }) => {
               const active = projectType === id;
               return (
                 <button
@@ -421,13 +415,8 @@ export const AiDirectorModal: React.FC<AiDirectorModalProps> = ({
                   disabled={isBusy}
                   onClick={() => handleSelectProjectType(id)}
                 >
-                  <span className="ai-director-type-icon" aria-hidden="true">
-                    <Icon size={15} strokeWidth={1.9} />
-                  </span>
-                  <span className="ai-director-type-meta">
-                    <span className="ai-director-type-title">{t(titleKey)}</span>
-                    <span className="ai-director-type-sub">{t(subKey)}</span>
-                  </span>
+                  <Icon size={15} strokeWidth={1.9} aria-hidden={true} />
+                  <span className="ai-director-type-title">{t(titleKey)}</span>
                 </button>
               );
             })}
@@ -537,7 +526,6 @@ export const AiDirectorModal: React.FC<AiDirectorModalProps> = ({
             <div className="ai-director-pill-group" role="group" aria-label={t("aiDirectorDurationLabel")}>
               {DURATION_OPTIONS.map((sec) => {
                 const active = durationSec === sec;
-                const segs = Math.round(sec / 5);
                 return (
                   <button
                     key={sec}
@@ -549,14 +537,10 @@ export const AiDirectorModal: React.FC<AiDirectorModalProps> = ({
                     onClick={() => setDurationSec(sec)}
                   >
                     <span className="tabular-nums">{sec}s</span>
-                    <span className="ai-director-pill-sub tabular-nums">
-                      {t("aiDirectorSegmentUnit", { n: segs })}
-                    </span>
                   </button>
                 );
               })}
             </div>
-            <div className="ai-director-hint">{t("aiDirectorDurationHint")}</div>
           </div>
 
           <div className="ai-director-section">

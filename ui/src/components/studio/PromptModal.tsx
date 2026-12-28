@@ -44,16 +44,20 @@ export const PromptModal: React.FC<PromptModalProps> = ({
           </div>
 
           <div className="modal-body">
-            <div className="field">
-              <label>{t("promptModalTitle")}</label>
-              <div className="prompt-modal-box">{job.prompt || ""}</div>
-            </div>
             {job.optimizedPrompt ? (
-              <div className="field">
-                <label>Optimized Prompt</label>
-                <div className="prompt-modal-box">{job.optimizedPrompt}</div>
-              </div>
-            ) : null}
+              <>
+                <div className="field">
+                  <label>{t("originalPromptLabel")}</label>
+                  <div className="prompt-modal-box">{job.prompt || ""}</div>
+                </div>
+                <div className="field">
+                  <label>{t("executedPromptLabel")}</label>
+                  <div className="prompt-modal-box">{job.optimizedPrompt}</div>
+                </div>
+              </>
+            ) : (
+              <div className="prompt-modal-box">{job.prompt || ""}</div>
+            )}
           </div>
 
           <div className="modal-footer">

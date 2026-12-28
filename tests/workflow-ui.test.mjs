@@ -2470,15 +2470,15 @@ test("Google Flow Studio Workflow Canvas UI acceptance suite", async (t) => {
     assert.equal(await mtNode.getByText("表情驱动强度").count(), 1);
     assert.equal(await mtNode.getByText("骨骼/追踪框时序平滑防抖").count(), 1);
     assert.equal(await mtNode.getByText("Turbo 4步").count(), 0);
-    assert.equal(await mtNode.getByText("姿态 ControlNet 硬对齐锁").count(), 0);
+    assert.equal(await mtNode.getByText("姿态对齐 (ControlNet)").count(), 0);
 
     // Switch engine to MiniMax-H3 -> H3 controls appear & Wan-only controls disappear
     await mtNode.getByRole("button", { name: "MiniMax-H3" }).click();
     await mtNode.getByText("Turbo 4步").waitFor({ state: "visible" });
     await mtNode.getByText("精修 20步").waitFor({ state: "visible" });
-    await mtNode.getByText("姿态 ControlNet 硬对齐锁").waitFor({ state: "visible" });
-    await mtNode.getByText("3D 潜空间 1.5× 重绘增强").waitFor({ state: "visible" });
-    await mtNode.getByText(/24fps · 5s 单窗/).waitFor({ state: "visible" });
+    await mtNode.getByText("姿态对齐 (ControlNet)").waitFor({ state: "visible" });
+    await mtNode.getByText("1.5× 清晰度增强").waitFor({ state: "visible" });
+    await mtNode.getByText(/24fps \/ 5s 单窗/).waitFor({ state: "visible" });
     assert.equal(await mtNode.getByRole("button", { name: "576p" }).count(), 1);
     assert.equal(await mtNode.getByRole("button", { name: "768p" }).count(), 1);
 
@@ -2487,11 +2487,11 @@ test("Google Flow Studio Workflow Canvas UI acceptance suite", async (t) => {
     assert.equal(await mtNode.getByText("推理步数").count(), 0);
     assert.equal(await mtNode.getByText("表情驱动强度").count(), 0);
     assert.equal(await mtNode.getByText("骨骼/追踪框时序平滑防抖").count(), 0);
-    assert.equal(await mtNode.getByText(/骨架重定向缩放/).count(), 0);
+    assert.equal(await mtNode.getByText(/骨架比例适配/).count(), 0);
 
     // Checking ControlNet reveals strength slider
     assert.equal(await mtNode.getByText("ControlNet 姿态强度").count(), 0);
-    await mtNode.locator('label.wf-checkbox-row:has-text("姿态 ControlNet 硬对齐锁") input[type="checkbox"]').check();
+    await mtNode.locator('label.wf-checkbox-row:has-text("姿态对齐 (ControlNet)") input[type="checkbox"]').check();
     await mtNode.getByText("ControlNet 姿态强度").waitFor({ state: "visible" });
 
     // Default maxSegmentSec=5s & segmentOverlapSec=0.0s after switching to MiniMax-H3

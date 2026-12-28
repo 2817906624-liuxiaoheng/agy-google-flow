@@ -158,7 +158,7 @@ export const Topbar: React.FC<TopbarProps> = ({
               className={cn("user-account-pill", showAuthDrawer && "active-toggle")}
               id="btn-toggle-auth-drawer"
               type="button"
-              title={`${accountLabel}${showAvatarRing ? " · Pro" : ""} · ${t("manageAccountTitle")}`}
+              title={`${accountLabel}${showAvatarRing ? " (Pro)" : ""} - ${t("manageAccountTitle")}`}
               aria-label={`${accountLabel}`}
               onClick={onToggleAuth}
             >

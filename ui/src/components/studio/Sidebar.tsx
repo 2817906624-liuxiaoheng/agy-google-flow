@@ -148,7 +148,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   const syncPct = Math.max(4, Math.min(100, Math.round(syncProgress?.percent ?? 10)));
   const syncLabel =
     syncProgress?.total && syncProgress.total > 0
-      ? `${syncProgress.current}/${syncProgress.total} · ${syncPct}%`
+      ? `${syncProgress.current}/${syncProgress.total} (${syncPct}%)`
       : syncProgress?.message || t("syncingMedia");
 
   return (

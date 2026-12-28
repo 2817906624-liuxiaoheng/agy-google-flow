@@ -262,14 +262,7 @@ export const DirBrowserModal: React.FC<DirBrowserModalProps> = ({
         ) : null}
       </div>
 
-      <div className="modal-footer">
-        <span className="muted-text">
-          {dirBrowser.mode === "download"
-            ? t("downloadDirHint")
-            : isVideoFileMode
-              ? t("videoFileHint")
-              : t("outputDirHint")}
-        </span>
+      <div className="modal-footer modal-footer-end">
         <div className="row">
           <button
             className="btn btn-primary btn-sm"

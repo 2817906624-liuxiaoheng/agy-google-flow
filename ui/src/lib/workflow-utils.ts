@@ -1073,11 +1073,11 @@ export function buildWorkflowModelContextPayload({
   const pillLabel =
     selectedNodes.length > 0
       ? lang === "en"
-        ? `Canvas: ${wfName} · ${selectedNodes.length} selected${dirtySuffix}`
-        : `画布: ${wfName} · 已选 ${selectedNodes.length} 节点${dirtySuffix}`
+        ? `Canvas: ${wfName} (${selectedNodes.length} selected)${dirtySuffix}`
+        : `画布：${wfName}（已选 ${selectedNodes.length} 节点）${dirtySuffix}`
       : lang === "en"
         ? `Canvas: ${wfName}${dirtySuffix}`
-        : `画布: ${wfName}${dirtySuffix}`;
+        : `画布：${wfName}${dirtySuffix}`;
 
   const selectedNames = selectedNodes
     .map((n) => `${n.data?.label || n.type} (${n.id})`)

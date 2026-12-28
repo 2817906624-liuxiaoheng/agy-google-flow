@@ -116,7 +116,7 @@ export const ParamsPopover: React.FC<ParamsPopoverProps> = ({
       className="composer-popover flow-params-popover"
       id="composer-popover"
       role="dialog"
-      aria-label="生成参数设置"
+      aria-label={t("genParams")}
       initial={{ opacity: 0, y: 6, scale: 0.985 }}
       animate={{ opacity: 1, y: 0, scale: 1 }}
       transition={{ duration: 0.15, ease: "easeOut" }}
@@ -196,7 +196,7 @@ export const ParamsPopover: React.FC<ParamsPopoverProps> = ({
         <div
           className="flow-video-ratio-grid"
           role="group"
-          aria-label="视频画幅比例"
+          aria-label={t("videoAspectRatio")}
         >
           {VIDEO_RATIOS.map((r) => {
             const active = draft.aspectRatio === r.value;
@@ -223,7 +223,7 @@ export const ParamsPopover: React.FC<ParamsPopoverProps> = ({
             type="button"
             aria-haspopup="listbox"
             aria-expanded={openMenu === "ratio"}
-            aria-label={`画幅比例：${activeRatioMeta.label}`}
+            aria-label={`${t("aspectRatio")}: ${activeRatioMeta.label}`}
             onClick={() =>
               setOpenMenu((prev) => (prev === "ratio" ? null : "ratio"))
             }
@@ -254,7 +254,7 @@ export const ParamsPopover: React.FC<ParamsPopoverProps> = ({
               id="ratio-picker-menu"
               className="flow-ratio-grid-menu"
               role="listbox"
-              aria-label="选择画幅比例"
+              aria-label={t("selectAspectRatio")}
             >
               {ratios.map((r) => {
                 const active = draft.aspectRatio === r.value;
@@ -298,7 +298,7 @@ export const ParamsPopover: React.FC<ParamsPopoverProps> = ({
           type="button"
           aria-haspopup="listbox"
           aria-expanded={openMenu === "model"}
-          aria-label={`生成模型：${activeModelLabel}`}
+          aria-label={`${t("genModel")}: ${activeModelLabel}`}
           onClick={() =>
             setOpenMenu((prev) => (prev === "model" ? null : "model"))
           }
@@ -324,7 +324,7 @@ export const ParamsPopover: React.FC<ParamsPopoverProps> = ({
             id="model-picker-menu"
             className="flow-model-menu"
             role="listbox"
-            aria-label="选择生成模型"
+            aria-label={t("selectModel")}
           >
             {models.map((m) => {
               const active = draft.model === m.id;
@@ -369,7 +369,7 @@ export const ParamsPopover: React.FC<ParamsPopoverProps> = ({
 
       {/* Row 5a: Image model resolution (Nano Banana 3 only: 1K / 2K) */}
       {showImageRes ? (
-        <div className="flow-seg-bar" role="group" aria-label="输出画质">
+        <div className="flow-seg-bar" role="group" aria-label={t("outputQuality")}>
           {(["1k", "2k"] as const).map((res) => {
             const active = draft.imageResolution === res;
             return (
@@ -428,7 +428,7 @@ export const ParamsPopover: React.FC<ParamsPopoverProps> = ({
       {/* Row 5c: Video resolution (Omni series only: 360p (i) / 720p) */}
       {showVideoRes ? (
         <div className="flow-sub-section">
-          <div className="flow-seg-bar" role="group" aria-label="视频分辨率">
+          <div className="flow-seg-bar" role="group" aria-label={t("videoRes")}>
             {(["360p", "720p"] as const).map((res) => {
               const active = draft.resolution === res;
               return (
@@ -438,7 +438,7 @@ export const ParamsPopover: React.FC<ParamsPopoverProps> = ({
                   data-select-resolution={res}
                   type="button"
                   aria-pressed={active}
-                  title={res === "360p" ? "快速预览清晰度，积分消耗更低" : "标准高清输出"}
+                  title={res === "360p" ? t("res360pTooltip") : t("res720pTooltip")}
                   onClick={() => {
                     onChangeResolution(res);
                     if (res === "360p") setShow360pHint(true);
@@ -480,7 +480,7 @@ export const ParamsPopover: React.FC<ParamsPopoverProps> = ({
               max={15}
               step={1}
               value={draft.duration}
-              aria-label="视频时长"
+              aria-label={t("videoDuration")}
               onChange={(e) => {
                 const val = Math.max(
                   3,
@@ -494,8 +494,8 @@ export const ParamsPopover: React.FC<ParamsPopoverProps> = ({
         </div>
       ) : durKind === "tabs" ? (
         <div className="flow-sub-section">
-          <div className="flow-sub-label">视频时长</div>
-          <div className="flow-seg-bar" role="group" aria-label="视频时长">
+          <div className="flow-sub-label">{t("videoDuration")}</div>
+          <div className="flow-seg-bar" role="group" aria-label={t("videoDuration")}>
             {["4", "6", "8", "10"].map((sec) => {
               const active = draft.duration === sec;
               return (
@@ -516,7 +516,7 @@ export const ParamsPopover: React.FC<ParamsPopoverProps> = ({
       ) : null}
 
       {/* Row 6: Generation count (x1 - x4) */}
-      <div className="flow-seg-bar flow-count-bar" role="group" aria-label="生成数量">
+      <div className="flow-seg-bar flow-count-bar" role="group" aria-label={t("genCount")}>
         {["1", "2", "3", "4"].map((n) => {
           const active = draft.count === n;
           return (
@@ -538,7 +538,7 @@ export const ParamsPopover: React.FC<ParamsPopoverProps> = ({
       <div className="flow-popover-foot tabular-nums" id="params-credits-estimate">
         {t("estimatedCreditsPrefix")}{" "}
         <span className="flow-credits-underline">
-          {estimatedCredits} {lang === "en" ? "credits" : "积分"}
+          {estimatedCredits} {t("creditsUnit")}
         </span>
       </div>
     </motion.div>

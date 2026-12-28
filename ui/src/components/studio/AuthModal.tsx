@@ -123,6 +123,11 @@ export const AuthModal: React.FC<AuthModalProps> = ({
           <>
             <div className="frames-hint">{t("cookieImportHint")}</div>
 
+            <details className="auth-cookie-guide">
+              <summary>{t("cookieExportGuideTitle")}</summary>
+              <p>{t("cookieExportGuideBody")}</p>
+            </details>
+
             <div className="field">
               <label htmlFor="cookie-input">{t("flowCookieLabel")}</label>
               <textarea

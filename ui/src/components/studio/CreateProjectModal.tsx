@@ -73,8 +73,7 @@ export const CreateProjectModal: React.FC<CreateProjectModalProps> = ({
         </div>
       </div>
 
-      <div className="modal-footer">
-        <span className="muted-text">{t("createProjectHint")}</span>
+      <div className="modal-footer modal-footer-end">
         <button
           className="btn btn-primary btn-sm"
           id="btn-confirm-create-project"

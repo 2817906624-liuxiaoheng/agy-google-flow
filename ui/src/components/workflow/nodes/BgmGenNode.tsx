@@ -20,7 +20,6 @@ export const BgmGenNode: React.FC<NodeProps<RfWorkflowNode>> = ({ id, data, sele
 
   const engine: BgmGenEngine =
     cfg.engine === "diffrhythm_2" ? "diffrhythm_2" : "acestep_15";
-  const isDiffRhythm = engine === "diffrhythm_2";
   const durationSec = Math.max(5, Math.min(210, Math.round(Number(cfg.durationSec ?? 15))));
   const instrumental = cfg.instrumental !== false;
   const tags = typeof cfg.tags === "string" ? cfg.tags : "";
@@ -129,10 +128,6 @@ export const BgmGenNode: React.FC<NodeProps<RfWorkflowNode>> = ({ id, data, sele
               </button>
             ))}
           </div>
-        </div>
-
-        <div className="wf-node-hint-banner">
-          {isDiffRhythm ? t("wfBgmHintDiffRhythm") : t("wfBgmHintAceStep")}
         </div>
 
         <div className="wf-field">

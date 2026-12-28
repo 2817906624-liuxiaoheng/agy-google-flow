@@ -82,7 +82,9 @@ export const WorkflowNodeShell: React.FC<WorkflowNodeShellProps> = ({
   const runtime = useWorkflowRuntime();
   const nodeState = runtime.activeRun?.nodeStates?.[id];
   const statusPill = getStatusPillInfo(nodeState, t);
-  const displayTitle = label && label.trim() ? label.trim() : title;
+  const trimmedLabel = label ? label.trim() : "";
+  const displayTitle = trimmedLabel || title;
+  const showSubtitle = Boolean(trimmedLabel && trimmedLabel !== title);
 
   const isRunning = nodeState?.status === "running";
   const isWaiting = nodeState?.status === "waiting_input" || nodeState?.status === "waiting_worker";
@@ -116,7 +118,7 @@ export const WorkflowNodeShell: React.FC<WorkflowNodeShellProps> = ({
             <span className="wf-node-title" title={displayTitle}>
               {displayTitle}
             </span>
-            <span className="wf-node-subtitle">{title}</span>
+            {showSubtitle ? <span className="wf-node-subtitle">{title}</span> : null}
           </div>
         </div>
 
@@ -215,7 +217,7 @@ export const WorkflowNodeShell: React.FC<WorkflowNodeShellProps> = ({
                     position={Position.Left}
                     data-port-type={port.portType}
                     aria-label={`${port.label} (${port.portType})`}
-                    title={`${port.label} · ${port.portType}`}
+                    title={`${port.label} (${port.portType})`}
                     className={cn(
                       "wf-handle wf-handle-in",
                       `port-${port.portType}`,
@@ -265,7 +267,7 @@ export const WorkflowNodeShell: React.FC<WorkflowNodeShellProps> = ({
                     position={Position.Right}
                     data-port-type={port.portType}
                     aria-label={`${port.label} (${port.portType})`}
-                    title={`${port.label} · ${port.portType}`}
+                    title={`${port.label} (${port.portType})`}
                     className={cn("wf-handle wf-handle-out", `port-${port.portType}`)}
                     style={{
                       backgroundColor: color,

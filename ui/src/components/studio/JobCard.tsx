@@ -57,10 +57,10 @@ export const JobCard: React.FC<JobCardProps> = ({
       : badge.label;
   const isActive = job.status === "queued" || job.status === "running";
   const modeLabel = job.mode === "video" ? t("modeVideo") : t("modeImage");
-  const modelText = job.model ? ` · ${job.model}` : "";
 
-  const extraParams = React.useMemo(() => {
-    const parts: string[] = [];
+  const metaItems = React.useMemo(() => {
+    const parts: string[] = [job.aspectRatio || "16:9", `x${String(job.count || 1)}`];
+    if (job.model) parts.push(job.model);
     if (job.mode === "video") {
       if (job.videoMode === "ingredients") parts.push(t("videoIngredients"));
       else if (job.videoMode === "frames") parts.push(t("videoFrames"));
@@ -87,7 +87,9 @@ export const JobCard: React.FC<JobCardProps> = ({
         parts.push(`${t("thinkingPrefix")}${thinkingLabel}`);
       }
     }
-    return parts.length > 0 ? ` · ${parts.join(" · ")}` : "";
+    const timeStr = formatTime(job.createdAt);
+    if (timeStr) parts.push(timeStr);
+    return parts;
   }, [job, lang, t]);
 
   const progressPct = Math.max(
@@ -254,10 +256,12 @@ export const JobCard: React.FC<JobCardProps> = ({
         ) : null}
 
         <div className="job-card-main">
-          <div className="muted-text tabular-nums">
-            {job.aspectRatio || "16:9"} · x{String(job.count || 1)}
-            {modelText}
-            {extraParams} · {formatTime(job.createdAt)}
+          <div className="job-card-meta muted-text tabular-nums">
+            {metaItems.map((item, idx) => (
+              <span key={`${idx}-${item}`} className="job-card-meta-item">
+                {item}
+              </span>
+            ))}
           </div>
           <div className="job-prompt job-prompt-single" title={job.prompt}>
             {job.prompt}

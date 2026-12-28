@@ -1874,7 +1874,16 @@ test("Google Flow Studio UI acceptance suite (static CSP, multi-viewport, themes
         const badge = document.querySelector(".badge-accent");
         const fg = parseRgba(getComputedStyle(badge).color);
         const soft = parseRgba(getComputedStyle(badge).backgroundColor);
-        const base = parseRgba(getComputedStyle(document.querySelector(".queue-section-card") || document.body).backgroundColor);
+        let base = parseRgba(getComputedStyle(document.body).backgroundColor);
+        let cur = badge.parentElement;
+        while (cur && cur.nodeType === 1) {
+          const c = parseRgba(getComputedStyle(cur).backgroundColor);
+          if (c.a > 0) {
+            base = c;
+            break;
+          }
+          cur = cur.parentElement;
+        }
 
         // Alpha-composite --accent-soft over the card surface background
         const bg = {

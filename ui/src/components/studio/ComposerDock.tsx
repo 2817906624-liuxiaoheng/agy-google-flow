@@ -136,7 +136,7 @@ export const ComposerDock: React.FC<ComposerDockProps> = ({
         parts.push(`${draft.duration}s`);
       }
     }
-    return parts.join(" · ");
+    return parts.join(" ");
   }, [draft.mode, draft.imageResolution, draft.resolution, draft.duration, effectiveModel]);
 
   // Auto-resize prompt textarea
@@ -215,7 +215,7 @@ export const ComposerDock: React.FC<ComposerDockProps> = ({
         ref={dockRef}
         className="composer-dock"
         id="creation-workbench"
-        aria-label="创作工作栏"
+        aria-label={t("composerAriaLabel")}
       >
         {activePopover === "params" ? (
           <ParamsPopover
@@ -256,7 +256,7 @@ export const ComposerDock: React.FC<ComposerDockProps> = ({
             {draft.referenceImagePaths.map((p, idx) => {
               const imgSrc = resolveImagePreviewSrc(previewCache[p]);
               const prefix =
-                (hasEndFrame || isVideoFrames) && idx === 0 ? "首帧: " : "";
+                (hasEndFrame || isVideoFrames) && idx === 0 ? t("startFramePrefix") : "";
               const name = basenameOf(p);
               return (
                 <span key={p} className="chip" title={p}>
@@ -271,7 +271,7 @@ export const ComposerDock: React.FC<ComposerDockProps> = ({
                     className="chip-remove"
                     data-remove-ref={idx}
                     type="button"
-                    aria-label="移除参考图"
+                    aria-label={t("removeRefLabel")}
                     onClick={() => onRemoveRefPath(idx)}
                   >
                     <X size={11} strokeWidth={1.75} aria-hidden="true" />
@@ -285,8 +285,8 @@ export const ComposerDock: React.FC<ComposerDockProps> = ({
                 className="frame-swap-btn"
                 id="btn-swap-frames"
                 type="button"
-                title="互换首帧与尾帧"
-                aria-label="互换首帧与尾帧"
+                title={t("swapFrames")}
+                aria-label={t("swapFrames")}
                 disabled={!hasStartFrame && !hasEndFrame}
                 onClick={onSwapFrames}
               >
@@ -308,7 +308,10 @@ export const ComposerDock: React.FC<ComposerDockProps> = ({
                           alt={endName}
                         />
                       ) : null}
-                      <span className="chip-text">尾帧: {endName}</span>
+                      <span className="chip-text">
+                        {t("endFramePrefix")}
+                        {endName}
+                      </span>
                     </>
                   );
                 })()}
@@ -316,7 +319,7 @@ export const ComposerDock: React.FC<ComposerDockProps> = ({
                   className="chip-remove"
                   id="btn-chip-clear-end-frame"
                   type="button"
-                  aria-label="移除尾帧"
+                  aria-label={t("removeEndFrameLabel")}
                   onClick={onClearEndFrame}
                 >
                   <X size={11} strokeWidth={1.75} aria-hidden="true" />
@@ -335,16 +338,16 @@ export const ComposerDock: React.FC<ComposerDockProps> = ({
             title={
               draft.mode === "video"
                 ? isVideoFrames
-                  ? "设置首帧与尾帧"
-                  : "添加参考素材"
-                : "添加参考图"
+                  ? t("setStartEndFramesTitle")
+                  : t("addIngredientsTitle")
+                : t("addRefImagesTitle")
             }
             aria-label={
               draft.mode === "video"
                 ? isVideoFrames
-                  ? "设置首帧与尾帧"
-                  : "添加参考素材"
-                : "添加参考图"
+                  ? t("setStartEndFramesTitle")
+                  : t("addIngredientsTitle")
+                : t("addRefImagesTitle")
             }
             aria-expanded={activePopover === "refs"}
             onClick={() => onTogglePopover("refs")}
@@ -359,7 +362,7 @@ export const ComposerDock: React.FC<ComposerDockProps> = ({
             <textarea
               ref={promptInputRef}
               id="prompt-input"
-              aria-label="创作提示词"
+              aria-label={t("promptAriaLabel")}
               rows={1}
               value={draft.prompt}
               placeholder={
@@ -393,8 +396,8 @@ export const ComposerDock: React.FC<ComposerDockProps> = ({
               className={cn("prompt-clear-x", !draft.prompt && "is-hidden")}
               id="btn-clear-prompt"
               type="button"
-              title="清空提示词"
-              aria-label="清空提示词"
+              title={t("clearPrompt")}
+              aria-label={t("clearPrompt")}
               disabled={!draft.prompt}
               onClick={() => {
                 onClearPrompt();
@@ -414,7 +417,7 @@ export const ComposerDock: React.FC<ComposerDockProps> = ({
               )}
               id="btn-popover-params"
               type="button"
-              title="调整生成类型、模型、画幅比例与参数"
+              title={t("paramsTriggerTitle")}
               aria-expanded={activePopover === "params"}
               onClick={() => onTogglePopover("params")}
             >
@@ -439,8 +442,8 @@ export const ComposerDock: React.FC<ComposerDockProps> = ({
               className="composer-send-btn"
               id="btn-generate"
               type="button"
-              title={draft.mode === "video" ? "开始生成视频" : "开始生成图片"}
-              aria-label={draft.mode === "video" ? "开始生成视频" : "开始生成图片"}
+              title={draft.mode === "video" ? t("generateVideoTitle") : t("generateImageTitle")}
+              aria-label={draft.mode === "video" ? t("generateVideoTitle") : t("generateImageTitle")}
               disabled={busyGenerate}
               onClick={onGenerate}
             >

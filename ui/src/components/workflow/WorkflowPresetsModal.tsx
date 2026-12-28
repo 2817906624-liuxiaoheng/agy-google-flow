@@ -50,21 +50,14 @@ export const WorkflowPresetsModal: React.FC<WorkflowPresetsModalProps> = ({
       </div>
 
       <div className="modal-body">
-        <div className="muted-text">{t("wfPresetModalSubtitle")}</div>
-
         <div className="wf-presets-list">
           {presets.map((preset) => (
             <div key={preset.id} className="wf-preset-card" data-preset-card={preset.id}>
               <div className="wf-preset-card-head">
                 <div className="wf-preset-card-title">{preset.name}</div>
-                <div className="row" style={{ gap: 4 }}>
-                  <span className="badge badge-muted">
-                    {t("wfNodesCount", { n: preset.nodes.length })}
-                  </span>
-                  <span className="badge badge-muted">
-                    {t("wfEdgesCount", { n: preset.edges.length })}
-                  </span>
-                </div>
+                <span className="badge badge-muted">
+                  {t("wfNodesCount", { n: preset.nodes.length })}
+                </span>
               </div>
               {preset.description ? (
                 <div className="wf-preset-card-desc">{preset.description}</div>

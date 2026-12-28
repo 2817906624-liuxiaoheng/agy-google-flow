@@ -183,7 +183,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   onApplyUpdate,
   onOpenRepo,
 }) => {
-  const { t } = useI18n();
+  const { t, lang } = useI18n();
   const [activeTab, setActiveTab] = React.useState<SettingsTabId>(initialTab);
   const [remoteManualOpen, setRemoteManualOpen] = React.useState(false);
   const [openMenu, setOpenMenu] = React.useState<
@@ -284,10 +284,10 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
   const PRESET_GPU_OPTIONS = React.useMemo(
     () => [
-      { id: "G4", hint: "RTX PRO 6000 · ~10 CU/h" },
-      { id: "A100", hint: "40/80GB · ~12 CU/h" },
-      { id: "L4", hint: "24GB · ~5 CU/h" },
-      { id: "T4", hint: "16GB · ~2 CU/h" },
+      { id: "G4", hint: "RTX PRO 6000 (~10 CU/h)" },
+      { id: "A100", hint: "40/80GB (~12 CU/h)" },
+      { id: "L4", hint: "24GB (~5 CU/h)" },
+      { id: "T4", hint: "16GB (~2 CU/h)" },
     ],
     []
   );
@@ -584,10 +584,6 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               className={cn("settings-tab-pane", activeTab !== "budget" && "is-hidden")}
             >
               <div className="settings-section-card" id="settings-flow-budget-section">
-                <div className="row" style={{ gap: 6, marginBottom: 8 }}>
-                  <ShieldCheck size={14} strokeWidth={1.85} aria-hidden="true" />
-                  <span className="settings-section-subtitle">{t("flowBudgetSectionTitle")}</span>
-                </div>
                 <div className="param-grid">
                   <div className="field">
                     <label htmlFor="cfg-max-credits-per-run">{t("maxCreditsPerRunLabel")}</label>
@@ -597,7 +593,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       min={0}
                       step={10}
                       title={t("maxCreditsPerRunHint")}
-                      placeholder="150"
+                      placeholder={t("unlimitedPlaceholder")}
                       value={draftSettings.maxCreditsPerRun}
                       onChange={(e) => onChangeField("maxCreditsPerRun", e.target.value)}
                     />
@@ -630,8 +626,6 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               <div className="settings-update-card" id="settings-remote-worker-section">
           <div className="settings-update-head">
             <div className="settings-update-meta">
-              <Cpu size={14} strokeWidth={1.85} aria-hidden="true" />
-              <span className="settings-update-title">{t("remoteWorkerSectionTitle")}</span>
               {effectiveRemoteHealth?.ok ? (
                 <span className="badge badge-ok">{t("remoteWorkerOnline")}</span>
               ) : (
@@ -684,9 +678,6 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
           <div className="param-grid" style={{ marginTop: 4 }}>
             <div className="field param-span-2">
               <label htmlFor="cfg-remote-allowed-gpus">{t("remoteWorkerAllowedGpusLabel")}</label>
-              <div className="muted-text" style={{ marginBottom: 4 }}>
-                {t("remoteWorkerGpuPriorityHint")}
-              </div>
               <div className="settings-gpu-priority-box" id="settings-gpu-priority-list">
                 {parsedAllowedGpus.length > 0 ? (
                   <ul className="settings-gpu-priority-list">
@@ -952,11 +943,13 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               <div className="settings-update-card" id="settings-update-section">
           <div className="settings-update-head">
             <div className="settings-update-meta">
-              <span className="settings-update-title">{t("versionAndUpdates")}</span>
               <span className="settings-version-pill tabular-nums" id="plugin-version-badge">
                 v{currentVersion}
-                {pluginInfo?.gitBranch ? ` · ${pluginInfo.gitBranch}` : ""}
-                {pluginInfo?.localCommitShort ? ` · ${pluginInfo.localCommitShort}` : ""}
+                {pluginInfo?.gitBranch || pluginInfo?.localCommitShort
+                  ? ` (${[pluginInfo?.gitBranch, pluginInfo?.localCommitShort]
+                      .filter(Boolean)
+                      .join(" / ")})`
+                  : ""}
               </span>
             </div>
             <div className="settings-update-actions">
@@ -1038,9 +1031,6 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 />
                 <span>{t("autoCheckUpdatesLabel")}</span>
               </label>
-              <div className="muted-text" style={{ marginTop: 2 }}>
-                {t("autoCheckUpdatesHint")}
-              </div>
             </div>
           </div>
 
@@ -1086,8 +1076,10 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 </>
               ) : (
                 <div className="muted-text">
-                  {t("upToDate")}（v{updateResult.currentVersion}
-                  {updateResult.remoteCommitShort ? ` · ${updateResult.remoteCommitShort}` : ""}）
+                  {t("upToDate")}
+                  {lang === "en" ? " (" : "（"}v{updateResult.currentVersion}
+                  {updateResult.remoteCommitShort ? ` / ${updateResult.remoteCommitShort}` : ""}
+                  {lang === "en" ? ")" : "）"}
                 </div>
               )}
             </div>
@@ -1102,8 +1094,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
         </div>
       </div>
 
-      <div className="modal-footer">
-        <span className="muted-text">{t("proxyRestartHint")}</span>
+      <div className="modal-footer modal-footer-end">
         <button
           className="btn btn-primary btn-sm"
           id="btn-save-settings"

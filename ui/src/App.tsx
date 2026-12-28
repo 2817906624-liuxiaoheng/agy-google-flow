@@ -47,6 +47,7 @@ import {
   loadInitialLanguage,
   normalizeLanguage,
   persistLanguage,
+  translate,
 } from "./lib/i18n";
 import type {
   AlertLevel,
@@ -4849,10 +4850,14 @@ export const App: React.FC = () => {
                       const items = Array.from(selectedMediaMap.values());
                       if (items.length === 0) return;
                       setConfirmModal({
-                        title: "批量删除确认",
-                        message: `确定要删除选中的 ${items.length} 个媒体文件及其记录吗？此操作不可撤销。`,
-                        confirmText: `确认删除 (${items.length})`,
-                        checkboxLabel: "同时删除 Google Flow 网页项目中的对应媒体",
+                        title: translate(language, "batchDeleteConfirmTitle"),
+                        message: translate(language, "batchDeleteConfirmMsg", {
+                          n: items.length,
+                        }),
+                        confirmText: translate(language, "confirmDeleteCountBtn", {
+                          n: items.length,
+                        }),
+                        checkboxLabel: translate(language, "deleteRemoteMediaCheckbox"),
                         checkboxDefaultChecked: state.auth?.status === "logged_in",
                         onConfirm: (checked) => handleBatchDeleteMedia(items, Boolean(checked)),
                       });
@@ -4900,12 +4905,12 @@ export const App: React.FC = () => {
                       const targetJob = (state.jobs || []).find((j) => j.id === jid);
                       const hasRemote = Boolean(targetJob && (targetJob.outputs?.length || 0) > 0);
                       setConfirmModal({
-                        title: "删除任务确认",
-                        message: "确定要删除这条任务记录吗？此操作不可撤销。",
-                        confirmText: "确认删除",
+                        title: translate(language, "deleteJobConfirmTitle"),
+                        message: translate(language, "deleteJobConfirmMsg"),
+                        confirmText: translate(language, "confirmDeleteBtn"),
                         ...(hasRemote
                           ? {
-                              checkboxLabel: "同时删除 Google Flow 网页项目中的对应媒体",
+                              checkboxLabel: translate(language, "deleteRemoteMediaCheckbox"),
                               checkboxDefaultChecked: state.auth?.status === "logged_in",
                             }
                           : {}),
@@ -4914,10 +4919,12 @@ export const App: React.FC = () => {
                     }}
                     onDeleteMedia={(p, jid) =>
                       setConfirmModal({
-                        title: "删除媒体确认",
-                        message: `确定要删除「${basenameOf(p)}」及其本地文件吗？此操作不可撤销。`,
-                        confirmText: "确认删除",
-                        checkboxLabel: "同时删除 Google Flow 网页项目中的对应媒体",
+                        title: translate(language, "deleteMediaConfirmTitle"),
+                        message: translate(language, "deleteMediaConfirmMsg", {
+                          name: basenameOf(p),
+                        }),
+                        confirmText: translate(language, "confirmDeleteBtn"),
+                        checkboxLabel: translate(language, "deleteRemoteMediaCheckbox"),
                         checkboxDefaultChecked: state.auth?.status === "logged_in",
                         onConfirm: (checked) => handleDeleteMedia(p, jid, Boolean(checked)),
                       })
@@ -5204,9 +5211,9 @@ export const App: React.FC = () => {
           onCopyPrompt={async (text) => {
             try {
               await navigator.clipboard.writeText(text);
-              setBanner("已复制提示词到剪贴板。", "info");
+              setBanner(translate(language, "copiedPromptToast"), "info");
             } catch {
-              setBanner("当前环境不支持一键复制，请手动选中复制。", "warn");
+              setBanner(translate(language, "copyPromptUnsupportedToast"), "warn");
             }
           }}
         />
@@ -5253,7 +5260,7 @@ export const App: React.FC = () => {
               return { ...prev, referenceImagePaths: nextRefs };
             });
             closeLightbox();
-            setBanner("已设为创作参考图。", "info");
+            setBanner(translate(language, "setRefSuccessToast"), "info");
           }}
           onSetEndFrame={(p) => {
             setDraft((prev) => {
@@ -5282,14 +5289,16 @@ export const App: React.FC = () => {
               };
             });
             closeLightbox();
-            setBanner("已切换为视频首尾帧模式并将该图设为尾帧。", "info");
+            setBanner(translate(language, "setEndFrameSuccessToast"), "info");
           }}
           onRequestDelete={(p, jid) =>
             setConfirmModal({
-              title: "删除媒体确认",
-              message: `确定要删除「${basenameOf(p)}」及其本地文件吗？此操作不可撤销。`,
-              confirmText: "确认删除",
-              checkboxLabel: "同时删除 Google Flow 网页项目中的对应媒体",
+              title: translate(language, "deleteMediaConfirmTitle"),
+              message: translate(language, "deleteMediaConfirmMsg", {
+                name: basenameOf(p),
+              }),
+              confirmText: translate(language, "confirmDeleteBtn"),
+              checkboxLabel: translate(language, "deleteRemoteMediaCheckbox"),
               checkboxDefaultChecked: state.auth?.status === "logged_in",
               onConfirm: (checked) => handleDeleteMedia(p, jid, Boolean(checked)),
             })

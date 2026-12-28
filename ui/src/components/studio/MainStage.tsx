@@ -254,7 +254,6 @@ export const MainStage: React.FC<MainStageProps> = ({
             <h2 className="stage-section-title tabular-nums">
               {t("activeTasks")} ({visibleActiveJobs.length})
             </h2>
-            <span className="badge badge-accent">{t("liveSync")}</span>
           </div>
           <div className="jobs-list">
             {visibleActiveJobs.map((job) => (

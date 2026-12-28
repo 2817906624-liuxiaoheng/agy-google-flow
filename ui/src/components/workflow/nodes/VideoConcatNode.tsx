@@ -21,6 +21,15 @@ function nextSlotId(existing: string[]): string {
   return `clip_${idx}`;
 }
 
+function slotDisplayNumber(slotId: string, fallbackIndex: number): number {
+  const match = /^clip_(\d+)$/i.exec(String(slotId || "").trim());
+  if (match) {
+    const num = Number(match[1]);
+    if (Number.isFinite(num) && num > 0) return num;
+  }
+  return fallbackIndex + 1;
+}
+
 export const VideoConcatNode: React.FC<NodeProps<RfWorkflowNode>> = ({ id, data, selected }) => {
   const { t } = useI18n();
   const runtime = useWorkflowRuntime();
@@ -86,7 +95,7 @@ export const VideoConcatNode: React.FC<NodeProps<RfWorkflowNode>> = ({ id, data,
       inputs={[
         ...slots.map((slotId, idx) => ({
           id: slotId,
-          label: `#${idx + 1} ${slotId}`,
+          label: t("wfConcatClipLabel", { n: slotDisplayNumber(slotId, idx) }),
           portType: "video" as const,
         })),
         { id: "bgm", label: t("wfPortBgm"), portType: "audio" as const },
@@ -110,8 +119,9 @@ export const VideoConcatNode: React.FC<NodeProps<RfWorkflowNode>> = ({ id, data,
           <div className="wf-concat-slot-list">
             {slots.map((slotId, idx) => (
               <div key={slotId} className="wf-concat-slot-row">
-                <span className="wf-concat-slot-index tabular-nums">#{idx + 1}</span>
-                <span className="wf-concat-slot-name">{slotId}</span>
+                <span className="wf-concat-slot-name">
+                  {t("wfConcatClipLabel", { n: slotDisplayNumber(slotId, idx) })}
+                </span>
                 <div className="wf-concat-slot-actions">
                   <button
                     type="button"

@@ -251,7 +251,7 @@ export const WorkflowToolbar: React.FC<WorkflowToolbarProps> = ({
   busyRemoteShutdown = false,
   onShutdownRemoteWorker,
 }) => {
-  const { t } = useI18n();
+  const { t, lang } = useI18n();
   const [paletteOpen, setPaletteOpen] = React.useState(false);
   const [progressExpanded, setProgressExpanded] = React.useState(false);
   const [editingName, setEditingName] = React.useState(false);
@@ -912,14 +912,16 @@ export const WorkflowToolbar: React.FC<WorkflowToolbarProps> = ({
                 )}
                 title={
                   typeof effectiveHealth?.idleRemainingSec === "number"
-                    ? `${remoteGpuName} · ${Math.max(0, Math.round(effectiveHealth.idleRemainingSec / 60))}m`
+                    ? `${remoteGpuName} (${Math.max(0, Math.round(effectiveHealth.idleRemainingSec / 60))}m)`
                     : remoteGpuName
                 }
               >
                 <Cpu size={11} strokeWidth={2} aria-hidden="true" />
                 <span>{remoteGpuName}</span>
                 {effectiveHealth?.ok ? (
-                  <span>· {remoteBusy ? t("wfToolbarGpuBusy") : t("wfToolbarGpuIdle")}</span>
+                  <span className="wf-gpu-state">
+                    {remoteBusy ? t("wfToolbarGpuBusy") : t("wfToolbarGpuIdle")}
+                  </span>
                 ) : null}
               </span>
               {onShutdownRemoteWorker ? (
@@ -1053,9 +1055,8 @@ export const WorkflowToolbar: React.FC<WorkflowToolbarProps> = ({
               {t("wfRunProgressSummary", {
                 done: runProgress.doneCount,
                 total: runProgress.total,
-              })}
-              {" · "}
-              {runProgress.percent}%
+              })}{" "}
+              ({runProgress.percent}%)
             </span>
             {runProgress.runningRow ? (
               <span
@@ -1064,7 +1065,7 @@ export const WorkflowToolbar: React.FC<WorkflowToolbarProps> = ({
               >
                 {t("wfRunCurrentNode", { name: runProgress.runningRow.title })}
                 {runProgress.runningRow.progressMessage
-                  ? ` · ${runProgress.runningRow.progressMessage}`
+                  ? ` - ${runProgress.runningRow.progressMessage}`
                   : runProgress.runningRow.progressPercent !== null
                     ? ` (${runProgress.runningRow.progressPercent}%)`
                     : ""}
@@ -1073,8 +1074,9 @@ export const WorkflowToolbar: React.FC<WorkflowToolbarProps> = ({
               <span className="wf-run-progress-current is-warn">
                 {activeRun?.status === "waiting_worker"
                   ? t("wfStatusWaitingWorker")
-                  : t("wfStatusWaitingInput")}{" "}
-                · {runProgress.waitingRow.title}
+                  : t("wfStatusWaitingInput")}
+                {lang === "en" ? ": " : "："}
+                {runProgress.waitingRow.title}
               </span>
             ) : runProgress.failedRow ? (
               <span className="wf-run-progress-current is-err" title={runProgress.failedRow.error || activeRun?.error || ""}>
