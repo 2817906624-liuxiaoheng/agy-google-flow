@@ -406,6 +406,10 @@ export function getDefaultNodeConfig(type: WorkflowNodeType): WorkflowNodeConfig
         bgmVolume: 0.35,
         muteOriginalAudio: false,
         bgmFadeOut: 1.0,
+        loudnessNormalize: false,
+        bgmDucking: false,
+        subtitlePath: "",
+        subtitleText: "",
       };
     case "output":
       return { label: "" };

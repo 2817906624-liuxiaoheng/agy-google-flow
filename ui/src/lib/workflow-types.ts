@@ -139,6 +139,11 @@ export interface VideoConcatNodeConfig {
   bgmVolume?: number;
   muteOriginalAudio?: boolean;
   bgmFadeOut?: number;
+  loudnessNormalize?: boolean;
+  bgmDucking?: boolean;
+  subtitlePath?: string;
+  subtitlePlaceholderFilename?: string;
+  subtitleText?: string;
 }
 
 export interface OutputNodeConfig {
@@ -350,7 +355,7 @@ export interface WorkflowRuntimeContextValue {
   onDuplicateNode: (nodeId: string) => void;
   onRunFromNode: (nodeId: string, granularity: "node" | "from_node") => void;
   onResumePicker: (nodeId: string, selectedIndices: number[], selectedPaths: string[]) => void;
-  onUploadMediaToNode: (nodeId: string, file: File) => void;
+  onUploadMediaToNode: (nodeId: string, file: File, kind?: "media" | "audio" | "subtitle") => void;
   onBrowseVideoFile: (nodeId: string) => void;
   onOpenGalleryPicker: (nodeId: string) => void;
   onOpenLightbox: (filePath: string, jobId?: string) => void;

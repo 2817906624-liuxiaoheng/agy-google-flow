@@ -4302,16 +4302,25 @@ export const App: React.FC = () => {
   }, [language, setBanner, stopWorkflowPolling]);
 
   const handleUploadMediaToWorkflowNode = React.useCallback(
-    async (nodeId: string, file: File) => {
+    async (nodeId: string, file: File, kind?: "media" | "audio" | "subtitle") => {
       const app = appRef.current;
       if (!app || !file || busyUpload) return;
       const targetNode = activeWorkflowRef.current?.nodes?.find((n) => n.id === nodeId);
-      const isBgmAudioUpload = targetNode?.type === "video_concat";
+      const isSubtitleUpload =
+        targetNode?.type === "video_concat" &&
+        (kind === "subtitle" || /\.(srt|ass)$/i.test(file.name || ""));
+      const isBgmAudioUpload = targetNode?.type === "video_concat" && !isSubtitleUpload;
       const isLipsyncAudioUpload = targetNode?.type === "tts_lipsync";
       const isAudioUpload = isBgmAudioUpload || isLipsyncAudioUpload;
-      if (file.size > MAX_UPLOAD_BYTES) {
+      const uploadLabel = isSubtitleUpload ? "字幕" : isAudioUpload ? "音频" : "图片";
+      if (isSubtitleUpload && !/\.(srt|ass)$/i.test(file.name || "")) {
+        setBanner(`文件「${file.name}」不是有效的字幕文件，仅支持 .srt 或 .ass 格式。`, "err");
+        return;
+      }
+      const maxUploadLimit = isSubtitleUpload ? 2 * 1024 * 1024 : MAX_UPLOAD_BYTES;
+      if (file.size > maxUploadLimit) {
         setBanner(
-          `文件「${file.name}」超过 10 MiB 大小限制，请选择更小的${isAudioUpload ? "音频" : "图片"}文件。`,
+          `文件「${file.name}」超过 ${isSubtitleUpload ? "2" : "10"} MiB 大小限制，请选择更小的${uploadLabel}文件。`,
           "err"
         );
         return;
@@ -4323,21 +4332,27 @@ export const App: React.FC = () => {
           app,
           "upload_reference_media",
           {
-            filename: file.name || (isAudioUpload ? "audio.mp3" : "upload.png"),
+            filename:
+              file.name ||
+              (isSubtitleUpload ? "subtitles.srt" : isAudioUpload ? "audio.mp3" : "upload.png"),
             mimeType: file.type || undefined,
             dataBase64: dataUrl,
-            ...(isAudioUpload ? { allowAudio: true } : {}),
+            ...(isSubtitleUpload
+              ? { allowSubtitle: true, subtitleOnly: true }
+              : isAudioUpload
+                ? { allowAudio: true }
+                : {}),
           }
         );
         if (!res.ok || !res.data?.path) {
           setBanner(
-            `上传${isAudioUpload ? "音频" : "图片"}失败：${extractToolError(res.raw, "未知错误")}`,
+            `上传${uploadLabel}失败：${extractToolError(res.raw, "未知错误")}`,
             "err"
           );
           return;
         }
         const uploadedPath = res.data.path;
-        if (!isAudioUpload) {
+        if (!isAudioUpload && !isSubtitleUpload) {
           setPreviewCache((prev) => ({
             ...prev,
             [uploadedPath]: {
@@ -4367,8 +4382,16 @@ export const App: React.FC = () => {
                     ...n.data,
                     config: {
                       ...(n.data.config as unknown as Record<string, unknown>),
-                      bgmPath: uploadedPath,
-                      bgmPlaceholderFilename: undefined,
+                      ...(isSubtitleUpload
+                        ? {
+                            subtitlePath: uploadedPath,
+                            subtitlePlaceholderFilename: undefined,
+                            subtitleText: "",
+                          }
+                        : {
+                            bgmPath: uploadedPath,
+                            bgmPlaceholderFilename: undefined,
+                          }),
                     } as WorkflowNode["data"]["config"],
                   },
                 };
@@ -4407,7 +4430,7 @@ export const App: React.FC = () => {
         setIsWorkflowDirty(true);
       } catch (err) {
         setBanner(
-          `上传${isAudioUpload ? "音频" : "图片"}失败：${err instanceof Error ? err.message : String(err)}`,
+          `上传${uploadLabel}失败：${err instanceof Error ? err.message : String(err)}`,
           "err"
         );
       } finally {

@@ -119,7 +119,7 @@ export interface WorkflowWorkspaceProps {
   onCancelRun: () => void;
   onResumeRun: () => void;
   onResumePicker: (nodeId: string, selectedIndices: number[], selectedPaths: string[]) => void;
-  onUploadMediaToNode: (nodeId: string, file: File) => void;
+  onUploadMediaToNode: (nodeId: string, file: File, kind?: "media" | "audio" | "subtitle") => void;
   onBrowseVideoFile: (nodeId: string) => void;
   onOpenGalleryPicker: (nodeId: string) => void;
   onOpenLightbox: (filePath: string, jobId?: string) => void;

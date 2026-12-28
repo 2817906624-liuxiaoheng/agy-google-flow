@@ -7,6 +7,7 @@ import path from "node:path";
 import {
   FlowStore,
   FlowStoreError,
+  SUBTITLE_MAX_BYTES,
   guessMimeType,
   listModels,
   validateMediaInputPaths,
@@ -632,6 +633,81 @@ test("saveUploadedReference validates payloads, extensions, sizes, and prevents 
   const over10MiBB64 = Buffer.alloc(10 * 1024 * 1024 + 1).toString("base64");
   assert.throws(
     () => store.saveUploadedReference({ filename: "over10m.png", dataBase64: over10MiBB64 }),
+    (err) => err instanceof FlowStoreError && err.code === "INVALID_ARGUMENT"
+  );
+
+  // Subtitle upload validation: subtitleOnly rejects images, enforces UTF-8, rejects null bytes, empty text, and > SUBTITLE_MAX_BYTES
+  const validSrtB64 = Buffer.from("1\n00:00:00,000 --> 00:00:02,000\n你好世界\n", "utf8").toString("base64");
+  const upSub = store.saveUploadedReference({
+    filename: "dialogue.srt",
+    dataBase64: validSrtB64,
+    allowSubtitle: true,
+    subtitleOnly: true,
+  });
+  assert.equal(upSub.ok, true);
+  assert.ok(upSub.path.endsWith(".srt"));
+
+  // Image rejected when subtitleOnly: true
+  assert.throws(
+    () =>
+      store.saveUploadedReference({
+        filename: "pic.png",
+        dataBase64: sampleB64,
+        allowSubtitle: true,
+        subtitleOnly: true,
+      }),
+    (err) => err instanceof FlowStoreError && err.code === "INVALID_ARGUMENT"
+  );
+
+  // Binary null-byte garbage .srt rejected
+  const nullByteSrtB64 = Buffer.from([0x31, 0x0a, 0x00, 0x41, 0x42]).toString("base64");
+  assert.throws(
+    () =>
+      store.saveUploadedReference({
+        filename: "nulls.srt",
+        dataBase64: nullByteSrtB64,
+        allowSubtitle: true,
+        subtitleOnly: true,
+      }),
+    (err) => err instanceof FlowStoreError && err.code === "INVALID_ARGUMENT"
+  );
+
+  // Invalid UTF-8 byte sequence .srt rejected
+  const invalidUtf8B64 = Buffer.from([0xff, 0xfe, 0x80, 0x81]).toString("base64");
+  assert.throws(
+    () =>
+      store.saveUploadedReference({
+        filename: "badutf8.srt",
+        dataBase64: invalidUtf8B64,
+        allowSubtitle: true,
+        subtitleOnly: true,
+      }),
+    (err) => err instanceof FlowStoreError && err.code === "INVALID_ARGUMENT"
+  );
+
+  // Whitespace-only .srt rejected
+  const blankSrtB64 = Buffer.from("   \r\n\t  ", "utf8").toString("base64");
+  assert.throws(
+    () =>
+      store.saveUploadedReference({
+        filename: "blank.srt",
+        dataBase64: blankSrtB64,
+        allowSubtitle: true,
+        subtitleOnly: true,
+      }),
+    (err) => err instanceof FlowStoreError && err.code === "INVALID_ARGUMENT"
+  );
+
+  // Oversized .srt (> SUBTITLE_MAX_BYTES) rejected
+  const hugeSrtB64 = Buffer.alloc(SUBTITLE_MAX_BYTES + 1, 0x41).toString("base64");
+  assert.throws(
+    () =>
+      store.saveUploadedReference({
+        filename: "huge.srt",
+        dataBase64: hugeSrtB64,
+        allowSubtitle: true,
+        subtitleOnly: true,
+      }),
     (err) => err instanceof FlowStoreError && err.code === "INVALID_ARGUMENT"
   );
 });

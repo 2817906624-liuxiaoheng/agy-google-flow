@@ -4,11 +4,137 @@ import path from "node:path";
 import crypto from "node:crypto";
 import { execFile as nodeExecFile } from "node:child_process";
 import { createRequire } from "node:module";
-import { FlowStoreError } from "./store.mjs";
+import { FlowStoreError, SUBTITLE_MAX_BYTES, SUPPORTED_SUBTITLE_INPUT_EXTS } from "./store.mjs";
 
 const require = createRequire(import.meta.url);
 
 export const VIDEO_CONCAT_TRANSITIONS = /** @type {const} */ (["none", "fade", "fadeblack"]);
+
+/**
+ * Escape a local filesystem path for safe use inside FFmpeg's 2-level single-quoted filter option
+ * syntax such as `ass=filename='...'`.
+ */
+export function escapeFfmpegFilterPath(filePath) {
+  const raw = String(filePath || "");
+  if (/[\r\n\0]/.test(raw)) {
+    throw new FlowStoreError("INVALID_ARGUMENT", "字幕文件路径包含非法控制字符。");
+  }
+  return raw
+    .replace(/\\/g, "/")
+    .replace(/:/g, "\\:")
+    .replace(/'/g, "'\\\\\\''");
+}
+
+function parseSrtTimestamp(h, m, s, msRaw) {
+  const hours = Number(h);
+  const mins = Number(m);
+  const secs = Number(s);
+  const msPadded = String(msRaw || "0").padEnd(3, "0").slice(0, 3);
+  const ms = Number(msPadded);
+  if (
+    !Number.isInteger(hours) ||
+    hours < 0 ||
+    !Number.isInteger(mins) ||
+    mins < 0 ||
+    mins >= 60 ||
+    !Number.isInteger(secs) ||
+    secs < 0 ||
+    secs >= 60 ||
+    !Number.isInteger(ms) ||
+    ms < 0 ||
+    ms >= 1000
+  ) {
+    return null;
+  }
+  const totalMs = ((hours * 60 + mins) * 60 + secs) * 1000 + ms;
+  const cs = String(Math.min(99, Math.floor(ms / 10))).padStart(2, "0");
+  const formatted = `${hours}:${String(mins).padStart(2, "0")}:${String(secs).padStart(2, "0")}.${cs}`;
+  return { totalMs, formatted };
+}
+
+/**
+ * Convert standard SRT subtitle text into a resolution-scaled CJK-safe ASS script.
+ * Existing ASS scripts are returned as-is.
+ */
+export function srtToAss(rawText, { width = 1280, height = 720, fontName = "Microsoft YaHei" } = {}) {
+  const withoutBom = String(rawText ?? "").replace(/^\uFEFF/, "");
+  const trimmed = withoutBom.trim();
+  if (!trimmed) return "";
+
+  const looksLikeAss =
+    /^\[Script Info\]/im.test(trimmed) ||
+    (/^\[V4\+? Styles\]/im.test(trimmed) && /^\[Events\]/im.test(trimmed)) ||
+    (/^\[Events\]/im.test(trimmed) && /^Dialogue:/im.test(trimmed));
+  if (looksLikeAss) {
+    return withoutBom;
+  }
+
+  const playResX = Math.max(2, Math.round(Number(width) || 1280));
+  const playResY = Math.max(2, Math.round(Number(height) || 720));
+  const fontSize = Math.max(20, Math.round(playResY * 0.052));
+  const marginV = Math.max(16, Math.round(playResY * 0.05));
+  const marginLR = Math.max(16, Math.round(playResX * 0.04));
+  const safeFont =
+    String(fontName || "Microsoft YaHei")
+      .replace(/[\r\n,]+/g, " ")
+      .trim() || "Microsoft YaHei";
+
+  const timeRe =
+    /^(\d{1,2}):(\d{2}):(\d{2})[,.](\d{1,3})\s*-->\s*(\d{1,2}):(\d{2}):(\d{2})[,.](\d{1,3})(?:\s.*)?$/;
+  const blocks = trimmed.split(/\r?\n\s*\r?\n/);
+  const dialogues = [];
+
+  for (const block of blocks) {
+    const lines = block.split(/\r?\n/);
+    let timeIdx = -1;
+    let match = null;
+    for (let i = 0; i < lines.length; i += 1) {
+      const m = timeRe.exec(lines[i].trim());
+      if (m) {
+        timeIdx = i;
+        match = m;
+        break;
+      }
+    }
+    if (!match || timeIdx < 0) continue;
+
+    const textLines = lines
+      .slice(timeIdx + 1)
+      .map((line) => line.replace(/[{}]/g, "").trim())
+      .filter(Boolean);
+    if (textLines.length === 0) continue;
+
+    const startTs = parseSrtTimestamp(match[1], match[2], match[3], match[4]);
+    const endTs = parseSrtTimestamp(match[5], match[6], match[7], match[8]);
+    if (!startTs || !endTs || endTs.totalMs <= startTs.totalMs) continue;
+
+    dialogues.push(
+      `Dialogue: 0,${startTs.formatted},${endTs.formatted},Default,,0,0,0,,${textLines.join("\\N")}`
+    );
+  }
+
+  if (dialogues.length === 0) {
+    return "";
+  }
+
+  return [
+    "[Script Info]",
+    "ScriptType: v4.00+",
+    `PlayResX: ${playResX}`,
+    `PlayResY: ${playResY}`,
+    "WrapStyle: 0",
+    "ScaledBorderAndShadow: yes",
+    "",
+    "[V4+ Styles]",
+    "Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding",
+    `Style: Default,${safeFont},${fontSize},&H00FFFFFF,&H000000FF,&H00000000,&H80000000,0,0,0,0,100,100,0,0,1,2,1,2,${marginLR},${marginLR},${marginV},1`,
+    "",
+    "[Events]",
+    "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text",
+    ...dialogues,
+    "",
+  ].join("\n");
+}
 
 function loadBundledFfmpegStaticPath() {
   try {
@@ -272,8 +398,20 @@ function canUseStreamCopy(metas, { ignoreAudio = false } = {}) {
   );
 }
 
+function resolveTargetDimensions(metas) {
+  const firstWithDims = (Array.isArray(metas) ? metas : []).find((m) => m?.width && m?.height) || {
+    width: 1280,
+    height: 720,
+  };
+  return {
+    targetW: Math.max(2, Math.floor(firstWithDims.width / 2) * 2),
+    targetH: Math.max(2, Math.floor(firstWithDims.height / 2) * 2),
+  };
+}
+
 /**
- * Build ffmpeg filter_complex arguments for normalized concat or xfade/acrossfade transitions.
+ * Build ffmpeg filter_complex arguments for normalized concat or xfade/acrossfade transitions,
+ * optional per-clip EBU R128 loudness normalization, BGM sidechain ducking, and ASS subtitle burn-in.
  */
 export function buildConcatFilterComplex(
   metas,
@@ -284,18 +422,23 @@ export function buildConcatFilterComplex(
     bgmVolume = 0.35,
     muteOriginalAudio = false,
     bgmFadeOut = 1.0,
+    loudnessNormalize = false,
+    bgmDucking = false,
+    assFilePath = "",
   } = {}
 ) {
   const n = metas.length;
-  const firstWithDims = metas.find((m) => m.width && m.height) || { width: 1280, height: 720 };
+  const { targetW, targetH } = resolveTargetDimensions(metas);
   const firstWithFps = metas.find((m) => typeof m.fps === "number" && Number.isFinite(m.fps) && m.fps > 0);
   // Preserve source FPS when known (e.g. 16fps motion_transfer segments for downstream RIFE),
   // falling back to 30fps only when FPS cannot be probed.
   const targetFps = firstWithFps ? Math.round(firstWithFps.fps * 1000) / 1000 : 30;
-  // Ensure even dimensions for libx264 yuv420p
-  const targetW = Math.max(2, Math.floor(firstWithDims.width / 2) * 2);
-  const targetH = Math.max(2, Math.floor(firstWithDims.height / 2) * 2);
   const anyOriginalAudio = !muteOriginalAudio && metas.some((m) => m.hasAudio);
+  const effLoudnorm = Boolean(loudnessNormalize) && !muteOriginalAudio;
+  const effBgmDucking = Boolean(bgmDucking) && hasBgm && !muteOriginalAudio && anyOriginalAudio;
+  const cleanAssPath = String(assFilePath || "").trim();
+  const hasAss = Boolean(cleanAssPath);
+  const videoPreSubLabel = hasAss ? "[vpre_sub]" : "[vout]";
 
   const filters = [];
   const origAudioLabel = hasBgm && anyOriginalAudio ? "[aorig]" : "[aout]";
@@ -311,13 +454,17 @@ export function buildConcatFilterComplex(
     ? metas.reduce((acc, m) => acc + m.duration, 0)
     : null;
 
+  const loudnormSuffix = effLoudnorm
+    ? ",loudnorm=I=-16:TP=-1.5:LRA=11,aformat=sample_fmts=fltp:sample_rates=44100:channel_layouts=stereo"
+    : "";
+
   if (n === 1) {
     filters.push(
-      `[0:v]scale=${targetW}:${targetH}:force_original_aspect_ratio=decrease,pad=${targetW}:${targetH}:(ow-iw)/2:(oh-ih)/2:black,setsar=1,setpts=PTS-STARTPTS,fps=${targetFps},format=yuv420p[vout]`
+      `[0:v]scale=${targetW}:${targetH}:force_original_aspect_ratio=decrease,pad=${targetW}:${targetH}:(ow-iw)/2:(oh-ih)/2:black,setsar=1,setpts=PTS-STARTPTS,fps=${targetFps},format=yuv420p${videoPreSubLabel}`
     );
     if (anyOriginalAudio) {
       filters.push(
-        `[0:a]aformat=sample_fmts=fltp:sample_rates=44100:channel_layouts=stereo,asetpts=PTS-STARTPTS${origAudioLabel}`
+        `[0:a]aformat=sample_fmts=fltp:sample_rates=44100:channel_layouts=stereo,asetpts=PTS-STARTPTS${loudnormSuffix}${origAudioLabel}`
       );
     }
   } else {
@@ -328,7 +475,7 @@ export function buildConcatFilterComplex(
       if (anyOriginalAudio) {
         if (metas[i].hasAudio) {
           filters.push(
-            `[${i}:a]aformat=sample_fmts=fltp:sample_rates=44100:channel_layouts=stereo,asetpts=PTS-STARTPTS[a${i}]`
+            `[${i}:a]aformat=sample_fmts=fltp:sample_rates=44100:channel_layouts=stereo,asetpts=PTS-STARTPTS${loudnormSuffix}[a${i}]`
           );
         } else {
           const dur = metas[i].duration && metas[i].duration > 0 ? metas[i].duration.toFixed(3) : "5.000";
@@ -346,7 +493,7 @@ export function buildConcatFilterComplex(
         if (anyOriginalAudio) concatInputs.push(`[a${i}]`);
       }
       filters.push(
-        `${concatInputs.join("")}concat=n=${n}:v=1:a=${anyOriginalAudio ? 1 : 0}[vout]${anyOriginalAudio ? origAudioLabel : ""}`
+        `${concatInputs.join("")}concat=n=${n}:v=1:a=${anyOriginalAudio ? 1 : 0}${videoPreSubLabel}${anyOriginalAudio ? origAudioLabel : ""}`
       );
     } else {
       // Clamp transition duration so xfade offset never goes negative even on short clips
@@ -364,7 +511,7 @@ export function buildConcatFilterComplex(
 
       for (let i = 1; i < n; i += 1) {
         const offset = Math.max(0, Number((timelineDur - effDur).toFixed(3)));
-        const nextV = i === n - 1 ? "[vout]" : `[vx${i}]`;
+        const nextV = i === n - 1 ? videoPreSubLabel : `[vx${i}]`;
         filters.push(
           `${prevV}[v${i}]xfade=transition=${effTransition}:duration=${effDur.toFixed(3)}:offset=${offset.toFixed(3)}${nextV}`
         );
@@ -378,6 +525,10 @@ export function buildConcatFilterComplex(
       }
       totalVideoDuration = Number(timelineDur.toFixed(3));
     }
+  }
+
+  if (hasAss) {
+    filters.push(`${videoPreSubLabel}ass=filename='${escapeFfmpegFilterPath(cleanAssPath)}'[vout]`);
   }
 
   let audioMap = anyOriginalAudio ? "[aout]" : null;
@@ -401,7 +552,19 @@ export function buildConcatFilterComplex(
 
     if (anyOriginalAudio) {
       filters.push(`${bgmChain.join(",")}[abgm]`);
-      filters.push(`${origAudioLabel}[abgm]amix=inputs=2:duration=first:dropout_transition=2:normalize=0[aout]`);
+      if (effBgmDucking) {
+        filters.push(`${origAudioLabel}asplit=2[aorig_mix][aorig_sc]`);
+        filters.push(
+          `[abgm][aorig_sc]sidechaincompress=threshold=0.04:ratio=6:attack=30:release=350[abgm_duck]`
+        );
+        filters.push(
+          `[aorig_mix][abgm_duck]amix=inputs=2:duration=first:dropout_transition=2:normalize=0,alimiter=limit=0.95[aout]`
+        );
+      } else {
+        filters.push(
+          `${origAudioLabel}[abgm]amix=inputs=2:duration=first:dropout_transition=2:normalize=0[aout]`
+        );
+      }
     } else {
       filters.push(`${bgmChain.join(",")}[aout]`);
     }
@@ -422,9 +585,9 @@ function escapeConcatListPath(filePath) {
 }
 
 /**
- * Concatenate 2..N local video files into a single MP4 using system ffmpeg.
- * - transition === "none": attempts fast lossless stream copy first, falling back to normalized re-encode.
- * - transition === "fade" | "fadeblack": normalizes streams and chains xfade + acrossfade transitions.
+ * Concatenate 1..N local video files into a single MP4 using system/bundled ffmpeg.
+ * - transition === "none" (with no BGM/loudnorm/ducking/subtitles): attempts fast lossless stream copy first.
+ * - Otherwise normalizes streams and runs filter_complex (xfade/acrossfade, loudnorm, BGM ducking, ASS subtitles).
  */
 export async function concatVideos({
   videoPaths,
@@ -435,6 +598,10 @@ export async function concatVideos({
   bgmVolume = 0.35,
   muteOriginalAudio = false,
   bgmFadeOut = 1.0,
+  loudnessNormalize = false,
+  bgmDucking = false,
+  subtitlePath = "",
+  subtitleText = "",
   signal,
   execFileFn = nodeExecFile,
   ffmpegBin,
@@ -445,6 +612,46 @@ export async function concatVideos({
     throw new FlowStoreError("NOT_FOUND", `找不到背景音乐文件：${resolvedBgm}`);
   }
   const hasBgm = Boolean(resolvedBgm);
+
+  const cleanSubPath = String(subtitlePath || "").trim();
+  const cleanSubText = String(subtitleText || "");
+  let rawSubtitleSource = "";
+  if (cleanSubPath) {
+    if (cleanSubPath.includes("\0")) {
+      throw new FlowStoreError("INVALID_ARGUMENT", "字幕文件路径包含非法空字节。");
+    }
+    const resolvedSub = path.resolve(cleanSubPath);
+    if (!fs.existsSync(resolvedSub)) {
+      throw new FlowStoreError("NOT_FOUND", `找不到字幕文件：${resolvedSub}`);
+    }
+    let subStat;
+    try {
+      subStat = fs.statSync(resolvedSub);
+    } catch (err) {
+      throw new FlowStoreError("INVALID_ARGUMENT", `无法读取字幕文件信息：${err.message}`);
+    }
+    if (!subStat.isFile() || subStat.size <= 0) {
+      throw new FlowStoreError("INVALID_ARGUMENT", `字幕路径不是有效的非空文件：${resolvedSub}`);
+    }
+    if (subStat.size > SUBTITLE_MAX_BYTES) {
+      throw new FlowStoreError(
+        "INVALID_ARGUMENT",
+        `字幕文件超过 ${Math.round(SUBTITLE_MAX_BYTES / (1024 * 1024))} MiB 大小上限：${resolvedSub}`
+      );
+    }
+    const subExt = path.extname(resolvedSub).toLowerCase();
+    if (!SUPPORTED_SUBTITLE_INPUT_EXTS.has(subExt)) {
+      throw new FlowStoreError(
+        "INVALID_ARGUMENT",
+        `不支持的字幕格式 "${subExt || "(无扩展名)"}"，仅支持 .srt 或 .ass：${resolvedSub}`
+      );
+    }
+    rawSubtitleSource = fs.readFileSync(resolvedSub, "utf8");
+  } else if (cleanSubText.trim()) {
+    rawSubtitleSource = cleanSubText;
+  }
+  const hasSubtitleInput = Boolean(rawSubtitleSource.trim());
+
   const effectiveFfmpegBin =
     typeof ffmpegBin === "string" && ffmpegBin.trim()
       ? ffmpegBin.trim()
@@ -454,10 +661,16 @@ export async function concatVideos({
   if (!Array.isArray(videoPaths) || videoPaths.length === 0) {
     throw new FlowStoreError("INVALID_ARGUMENT", "至少需要 1 个有效的输入视频。");
   }
-  if (videoPaths.length < 2 && !hasBgm && !muteOriginalAudio) {
+  if (
+    videoPaths.length < 2 &&
+    !hasBgm &&
+    !muteOriginalAudio &&
+    !loudnessNormalize &&
+    !hasSubtitleInput
+  ) {
     throw new FlowStoreError(
       "INVALID_ARGUMENT",
-      "未提供背景音乐时，视频拼接节点至少需要 2 个有效的输入视频。"
+      "未提供背景音乐、字幕或响度均衡时，视频拼接节点至少需要 2 个有效的输入视频。"
     );
   }
   const resolvedInputs = videoPaths.map((p) => {
@@ -483,9 +696,31 @@ export async function concatVideos({
     metas.push(await probeVideoMeta(vp, { signal, execFileFn, ffmpegBin: effectiveFfmpegBin }));
   }
 
-  // Fast path: lossless stream copy when no transition, no BGM, and specs appear compatible
+  const { targetW, targetH } = resolveTargetDimensions(metas);
+  const assContent = hasSubtitleInput
+    ? srtToAss(rawSubtitleSource, { width: targetW, height: targetH })
+    : "";
+  if (hasSubtitleInput && !assContent) {
+    throw new FlowStoreError(
+      "INVALID_ARGUMENT",
+      "字幕内容无效或未解析到有效的 SRT/ASS 字幕条目。"
+    );
+  }
+  const hasSubtitles = Boolean(assContent);
+  const anyOriginalAudio = !muteOriginalAudio && metas.some((m) => m.hasAudio);
+  const needsLoudnorm = Boolean(loudnessNormalize) && anyOriginalAudio;
+  const needsBgmDucking = Boolean(bgmDucking) && hasBgm && anyOriginalAudio;
+
+  // Fast path: lossless stream copy when no transition, no BGM, no mastering, no subtitles, and specs match
   // (also supports muteOriginalAudio=true via `-c:v copy -an` so 16fps segments stay lossless)
-  if (effTransition === "none" && !hasBgm && canUseStreamCopy(metas, { ignoreAudio: muteOriginalAudio })) {
+  if (
+    effTransition === "none" &&
+    !hasBgm &&
+    !needsLoudnorm &&
+    !needsBgmDucking &&
+    !hasSubtitles &&
+    canUseStreamCopy(metas, { ignoreAudio: muteOriginalAudio })
+  ) {
     const listFile = path.join(
       os.tmpdir(),
       `flow-concat-${process.pid}-${crypto.randomBytes(4).toString("hex")}.txt`
@@ -541,49 +776,62 @@ export async function concatVideos({
     }
   }
 
-  // Normalized re-encode (required for transitions, BGM mixing, or mismatched input streams)
-  const plan = buildConcatFilterComplex(metas, {
-    transition: effTransition,
-    transitionDuration: effDur,
-    hasBgm,
-    bgmVolume,
-    muteOriginalAudio,
-    bgmFadeOut,
-  });
-
-  const args = ["-hide_banner", "-loglevel", "error", "-y"];
-  for (const vp of resolvedInputs) {
-    args.push("-i", vp);
-  }
-  if (hasBgm) {
-    args.push("-stream_loop", "-1", "-i", resolvedBgm);
-  }
-  args.push("-filter_complex", plan.filterComplex);
-  args.push("-map", plan.videoMap);
-  if (plan.audioMap) {
-    args.push("-map", plan.audioMap);
-  }
-  args.push(
-    "-c:v",
-    "libx264",
-    "-preset",
-    "veryfast",
-    "-crf",
-    "20",
-    "-pix_fmt",
-    "yuv420p"
-  );
-  if (plan.audioMap) {
-    args.push("-c:a", "aac", "-b:a", "192k");
-    if (hasBgm) {
-      args.push("-shortest");
-    }
-  } else {
-    args.push("-an");
-  }
-  args.push("-movflags", "+faststart", resolvedOut);
-
+  // Normalized re-encode (required for transitions, BGM mixing, mastering, subtitles, or mismatched streams)
+  let tempAssPath = "";
+  let plan;
   try {
+    if (hasSubtitles) {
+      tempAssPath = path.join(
+        os.tmpdir(),
+        `flow-sub-${process.pid}-${crypto.randomBytes(4).toString("hex")}.ass`
+      );
+      fs.writeFileSync(tempAssPath, assContent, "utf8");
+    }
+
+    plan = buildConcatFilterComplex(metas, {
+      transition: effTransition,
+      transitionDuration: effDur,
+      hasBgm,
+      bgmVolume,
+      muteOriginalAudio,
+      bgmFadeOut,
+      loudnessNormalize,
+      bgmDucking,
+      assFilePath: tempAssPath,
+    });
+
+    const args = ["-hide_banner", "-loglevel", "error", "-y"];
+    for (const vp of resolvedInputs) {
+      args.push("-i", vp);
+    }
+    if (hasBgm) {
+      args.push("-stream_loop", "-1", "-i", resolvedBgm);
+    }
+    args.push("-filter_complex", plan.filterComplex);
+    args.push("-map", plan.videoMap);
+    if (plan.audioMap) {
+      args.push("-map", plan.audioMap);
+    }
+    args.push(
+      "-c:v",
+      "libx264",
+      "-preset",
+      "veryfast",
+      "-crf",
+      "20",
+      "-pix_fmt",
+      "yuv420p"
+    );
+    if (plan.audioMap) {
+      args.push("-c:a", "aac", "-b:a", "192k");
+      if (hasBgm) {
+        args.push("-shortest");
+      }
+    } else {
+      args.push("-an");
+    }
+    args.push("-movflags", "+faststart", resolvedOut);
+
     await execFileAsync(effectiveFfmpegBin, args, { signal, timeout: 300000, execFileFn });
   } catch (err) {
     try {
@@ -602,6 +850,14 @@ export async function concatVideos({
     }
     const detail = String(err?.stderr || err?.message || "ffmpeg 执行失败").trim().slice(-300);
     throw new FlowStoreError("VIDEO_CONCAT_FAILED", `视频拼接失败：${detail}`);
+  } finally {
+    if (tempAssPath) {
+      try {
+        if (fs.existsSync(tempAssPath)) fs.unlinkSync(tempAssPath);
+      } catch {
+        // ignore
+      }
+    }
   }
 
   if (!fs.existsSync(resolvedOut) || fs.statSync(resolvedOut).size === 0) {

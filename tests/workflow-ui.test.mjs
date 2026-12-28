@@ -1764,9 +1764,11 @@ test("Google Flow Studio Workflow Canvas UI acceptance suite", async (t) => {
     }
     await frame.locator("#btn-wf-add-node").click();
 
-    // 4. VideoConcatNode reveals wired BGM controls (volume/fadeOut/mute) even when bgmPath is empty
+    // 4. VideoConcatNode reveals wired BGM controls (volume/fadeOut/mute), mastering & subtitle controls
     const concatNode = frame.locator('[data-wf-node-id="cat_1"]');
-    await concatNode.locator('input[type="checkbox"]').waitFor({ state: "visible" });
+    await concatNode.locator('[data-wf-concat-field="muteOriginalAudio"]').waitFor({ state: "visible" });
+    await concatNode.locator('[data-wf-concat-field="loudnessNormalize"]').waitFor({ state: "visible" });
+    await concatNode.locator('[data-wf-concat-field="bgmDucking"]').waitFor({ state: "visible" });
     assert.ok(
       (await concatNode.locator('input[type="range"]').count()) >= 2,
       "Wired bgm edge must reveal bgmVolume and bgmFadeOut sliders"
@@ -2935,5 +2937,124 @@ test("Google Flow Studio Workflow Canvas UI acceptance suite", async (t) => {
     assert.equal(msgCallsCopy.length, 0, "Non-messaging host must NOT call ui/message");
     assert.deepEqual(copyErrors, []);
     await copyCtx.close();
+  });
+
+  // 12. Phase 1 VideoConcatNode mastering & subtitle controls in zh-CN & en (0 middle dots, 0 errors)
+  await t.test("VideoConcatNode audio mastering & subtitle controls in zh-CN and en (0 middle dots)", async () => {
+    const context = await browser.newContext({ viewport: { width: 1280, height: 860 } });
+    const page = await context.newPage();
+    const errors = await attachErrorListeners(page);
+
+    const concatWf = {
+      id: "wf_concat_mastering",
+      name: "Mastering & Subtitles",
+      description: "",
+      isPreset: false,
+      nodes: [
+        {
+          id: "bgm_m",
+          type: "bgm_gen",
+          position: { x: 40, y: 120 },
+          data: { config: { prompt: "piano", durationSec: 15, instrumental: true, tags: "", seed: null } },
+        },
+        {
+          id: "cat_m",
+          type: "video_concat",
+          position: { x: 420, y: 80 },
+          data: {
+            config: {
+              slots: ["clip_1", "clip_2"],
+              transition: "none",
+              transitionDuration: 0.5,
+              bgmPath: "",
+              bgmVolume: 0.35,
+              muteOriginalAudio: false,
+              bgmFadeOut: 1.0,
+              loudnessNormalize: false,
+              bgmDucking: false,
+              subtitlePath: "",
+              subtitleText: "1\n00:00:00,000 --> 00:00:02,000\n测试字幕",
+            },
+          },
+        },
+      ],
+      edges: [
+        { id: "e_bgm_m", source: "bgm_m", sourceHandle: "audio", target: "cat_m", targetHandle: "bgm" },
+      ],
+      createdAt: "2026-12-28T00:00:00.000Z",
+      updatedAt: "2026-12-28T00:00:00.000Z",
+    };
+
+    await page.goto(server.url);
+    await page.exposeFunction("__handleToolCall", async (name) => {
+      if (name === "get_state") {
+        return { content: [{ type: "text", text: "ok" }], structuredContent: defaultStatePayload({ jobs: [] }) };
+      }
+      if (name === "flow_list_models") return defaultModelsResponse();
+      if (name === "flow_list_workflows") {
+        return { content: [{ type: "text", text: "ok" }], structuredContent: { ok: true, presets: PRESETS, workflows: [concatWf] } };
+      }
+      if (name === "list_workflow_runs") {
+        return { content: [{ type: "text", text: "ok" }], structuredContent: { ok: true, runs: [] } };
+      }
+      return { content: [{ type: "text", text: "ok" }], structuredContent: { ok: true } };
+    });
+
+    await page.evaluate(() => window.__mountStudio());
+    const frame = page.frameLocator("#studio-frame");
+    const frameHandle = await page.$("#studio-frame");
+    const contentFrame = await frameHandle.contentFrame();
+
+    await frame.locator("#btn-view-workflow").click();
+    const catNode = frame.locator('[data-wf-node-id="cat_m"]');
+    await catNode.waitFor({ state: "visible" });
+
+    // zh-CN checks
+    const zhText = (await catNode.innerText()) || "";
+    assert.ok(zhText.includes("响度均衡"), `zh-CN missing 响度均衡: ${zhText}`);
+    assert.ok(zhText.includes("对白压低配乐"), `zh-CN missing 对白压低配乐: ${zhText}`);
+    assert.ok(zhText.includes("字幕"), `zh-CN missing 字幕: ${zhText}`);
+    assert.ok(zhText.includes("内联字幕"), `zh-CN missing 内联字幕: ${zhText}`);
+    assert.equal(zhText.includes("·"), false, `zh-CN VideoConcatNode must not contain middle dot: ${zhText}`);
+
+    // Toggle loudnessNormalize & bgmDucking
+    const loudCb = catNode.locator('[data-wf-concat-field="loudnessNormalize"]');
+    const duckCb = catNode.locator('[data-wf-concat-field="bgmDucking"]');
+    const muteCb = catNode.locator('[data-wf-concat-field="muteOriginalAudio"]');
+    await loudCb.click();
+    await duckCb.click();
+    assert.equal(await loudCb.isChecked(), true);
+    assert.equal(await duckCb.isChecked(), true);
+
+    // Muting original audio hides loudnessNormalize and bgmDucking
+    await muteCb.click();
+    assert.equal(await loudCb.count(), 0);
+    assert.equal(await duckCb.count(), 0);
+    await muteCb.click();
+    assert.equal(await loudCb.count(), 1);
+    assert.equal(await duckCb.count(), 1);
+
+    // Switch to English & verify exact EN labels + 0 middle dots
+    await page.evaluate(() => {
+      window.__pushToolResult({ settings: { language: "en" } });
+    });
+    await catNode.getByText("Loudness Normalize").waitFor({ state: "visible" });
+    const enText = (await catNode.innerText()) || "";
+    assert.ok(enText.includes("Loudness Normalize"), `en missing Loudness Normalize: ${enText}`);
+    assert.ok(enText.includes("Duck BGM on Speech"), `en missing Duck BGM on Speech: ${enText}`);
+    assert.ok(enText.includes("Subtitles"), `en missing Subtitles: ${enText}`);
+    assert.ok(enText.includes("Inline Subtitles"), `en missing Inline Subtitles: ${enText}`);
+    assert.equal(enText.includes("·"), false, `en VideoConcatNode must not contain middle dot: ${enText}`);
+
+    // Clearing inline subtitles reveals Upload .srt/.ass button
+    await catNode.locator('[data-wf-concat-subtitle-active="true"] button').click();
+    await catNode.getByText("Upload .srt/.ass").waitFor({ state: "visible" });
+    assert.equal(await catNode.locator('[data-wf-concat-subtitle-active="true"]').count(), 0);
+
+    const inv = await inspectFrameInvariants(contentFrame);
+    assert.equal(inv.overflowX, false);
+    assert.deepEqual(inv.overlaps, []);
+    assert.deepEqual(errors, []);
+    await context.close();
   });
 });

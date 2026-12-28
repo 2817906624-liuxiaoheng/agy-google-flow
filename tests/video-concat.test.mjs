@@ -9,8 +9,11 @@ import { FlowStoreError } from "../server/store.mjs";
 import {
   buildConcatFilterComplex,
   concatVideos,
+  escapeFfmpegFilterPath,
   parseVideoMetaFromFfmpegStderr,
+  probeVideoMeta,
   resolveFfmpegBinary,
+  srtToAss,
 } from "../server/video-concat.mjs";
 
 function makeTempDir(prefix = "flow-concat-test-") {
@@ -227,4 +230,412 @@ test("concatVideos integrates with bundled/system ffmpeg (hard cut, fade & fadeb
   });
   assert.equal(bgmRes.clipCount, 2);
   assert.ok(fs.statSync(outBgm).size > 2000);
+});
+
+test("escapeFfmpegFilterPath and srtToAss handle Windows paths, control chars, CJK multiline cues, brace stripping, invalid timestamps, and ASS pass-through", () => {
+  assert.equal(
+    escapeFfmpegFilterPath("C:\\Users\\Alice's [Work]\\sub,1;2=a.ass"),
+    "C\\:/Users/Alice'\\\\\\''s [Work]/sub,1;2=a.ass"
+  );
+  for (const badPath of ["C:\\a\nb.ass", "C:\\a\rb.ass", "C:\\a\0b.ass"]) {
+    assert.throws(
+      () => escapeFfmpegFilterPath(badPath),
+      (err) => err instanceof FlowStoreError && err.code === "INVALID_ARGUMENT"
+    );
+  }
+
+  // Empty, invalid, or false-positive lone [Events] SRT returns ""
+  assert.equal(srtToAss(""), "");
+  assert.equal(srtToAss("not a valid srt\njust plain text"), "");
+  assert.equal(srtToAss("[Events]\nnot actually an ass dialogue"), "");
+
+  // Existing ASS script passes through intact (BOM stripped)
+  const rawAss = "\uFEFF[Script Info]\nScriptType: v4.00+\n[Events]\nDialogue: 0,0:00:00.00,0:00:02.00,Default,,0,0,0,,Keep me";
+  assert.equal(srtToAss(rawAss).startsWith("[Script Info]"), true);
+  assert.ok(srtToAss(rawAss).includes("Keep me"));
+
+  // Minimal [Events] + Dialogue: ASS also passes through
+  const eventsAss = "[Events]\nDialogue: 0,0:00:00.00,0:00:01.00,Default,,0,0,0,,Minimal ASS";
+  assert.equal(srtToAss(eventsAss), eventsAss);
+
+  // SRT with BOM, CRLF, comma & dot ms separators, CJK multiline, ASS brace injection, and invalid/reversed cues
+  const rawSrt = [
+    "\uFEFF1",
+    "00:00:00,250 --> 00:00:01,750",
+    "{\\pos(0,0)}第一行中文台词",
+    "Second line English {italic}",
+    "",
+    "2",
+    "00:65:00,000 --> 00:65:02,000",
+    "Out-of-range minutes must be skipped",
+    "",
+    "3",
+    "00:00:05,000 --> 00:00:03,000",
+    "Reversed timestamp must be skipped",
+    "",
+    "4",
+    "00:00:04,000 --> 00:00:04,000",
+    "Zero-duration cue must be skipped",
+    "",
+    "5",
+    "00:00:02.05 --> 00:00:03.5",
+    "夜风拂过霓虹街角",
+  ].join("\r\n");
+
+  const ass = srtToAss(rawSrt, { width: 1920, height: 1080 });
+  assert.ok(ass.includes("[Script Info]"));
+  assert.ok(ass.includes("PlayResX: 1920"));
+  assert.ok(ass.includes("PlayResY: 1080"));
+  assert.ok(ass.includes("Style: Default,Microsoft YaHei,56,&H00FFFFFF"));
+  assert.ok(ass.includes("Dialogue: 0,0:00:00.25,0:00:01.75,Default,,0,0,0,,\\pos(0,0)第一行中文台词\\NSecond line English italic"));
+  assert.ok(ass.includes("Dialogue: 0,0:00:02.05,0:00:03.50,Default,,0,0,0,,夜风拂过霓虹街角"));
+  assert.equal(ass.includes("Out-of-range"), false);
+  assert.equal(ass.includes("Reversed timestamp"), false);
+  assert.equal(ass.includes("Zero-duration"), false);
+  const dialogueLines = ass.split("\n").filter((l) => l.startsWith("Dialogue:"));
+  assert.equal(dialogueLines.length, 2);
+  for (const line of dialogueLines) {
+    assert.equal(line.includes("{"), false, "Dialogue line must not contain raw '{'");
+    assert.equal(line.includes("}"), false, "Dialogue line must not contain raw '}'");
+  }
+});
+
+test("buildConcatFilterComplex wires loudnorm (only real audio), sidechaincompress ducking, and ASS burn-in", () => {
+  const metas = [
+    { duration: 3.0, width: 1280, height: 720, hasAudio: true },
+    { duration: 3.0, width: 1280, height: 720, hasAudio: false },
+  ];
+
+  const plan = buildConcatFilterComplex(metas, {
+    transition: "none",
+    hasBgm: true,
+    bgmVolume: 0.4,
+    muteOriginalAudio: false,
+    loudnessNormalize: true,
+    bgmDucking: true,
+    assFilePath: "C:\\temp\\sub.ass",
+  });
+
+  // Only clip 0 has real audio -> loudnorm applied to [0:a], NOT to anullsrc
+  const segments = plan.filterComplex.split(";");
+  const clip0Audio = segments.find((s) => s.startsWith("[0:a]"));
+  const clip1Silent = segments.find((s) => s.startsWith("anullsrc="));
+  assert.ok(clip0Audio && clip0Audio.includes(",loudnorm=I=-16:TP=-1.5:LRA=11"));
+  assert.ok(clip1Silent && !clip1Silent.includes("loudnorm"));
+
+  // Sidechain ducking + limiter
+  assert.ok(plan.filterComplex.includes("[aorig]asplit=2[aorig_mix][aorig_sc]"));
+  assert.ok(
+    plan.filterComplex.includes(
+      "[abgm][aorig_sc]sidechaincompress=threshold=0.04:ratio=6:attack=30:release=350[abgm_duck]"
+    )
+  );
+  assert.ok(
+    plan.filterComplex.includes(
+      "[aorig_mix][abgm_duck]amix=inputs=2:duration=first:dropout_transition=2:normalize=0,alimiter=limit=0.95[aout]"
+    )
+  );
+
+  // ASS subtitle burn-in on final video stream uses explicit filename= option
+  assert.ok(plan.filterComplex.includes("[vpre_sub]ass=filename='C\\:/temp/sub.ass'[vout]"));
+
+  // Single-clip + subtitles also routes through ass filter
+  const singlePlan = buildConcatFilterComplex(
+    [{ duration: 2.0, width: 640, height: 360, hasAudio: false }],
+    { assFilePath: "C:\\temp\\one.ass" }
+  );
+  assert.ok(singlePlan.filterComplex.includes("[vpre_sub]ass=filename='C\\:/temp/one.ass'[vout]"));
+});
+
+test("concatVideos real FFmpeg integration: loudnessNormalize, bgmDucking, and CJK/EN subtitle burn-in", async (t) => {
+  const ffmpegBin = getAvailableFfmpeg();
+  if (!ffmpegBin) {
+    t.skip("neither bundled ffmpeg-static nor system ffmpeg is available");
+    return;
+  }
+
+  const dir = makeTempDir();
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+
+  // Helper that reliably captures ffmpeg stderr (ffmpeg writes volumedetect stats to stderr even on exit 0)
+  const { spawnSync } = await import("node:child_process");
+  const getMeanVolumeDb = (filePath, audioFilter = "volumedetect") => {
+    const proc = spawnSync(
+      ffmpegBin,
+      ["-hide_banner", "-i", filePath, "-af", audioFilter, "-f", "null", "-"],
+      { encoding: "utf8", timeout: 20000 }
+    );
+    assert.equal(proc.status, 0, `volumedetect failed: ${proc.stderr}`);
+    const m = /mean_volume:\s*(-?\d+(?:\.\d+)?)\s*dB/i.exec(proc.stderr || "");
+    assert.ok(m, `Could not parse mean_volume from: ${proc.stderr}`);
+    return Number(m[1]);
+  };
+
+  // 1. Loudness Normalization: loud clip (0.9) + quiet clip (0.04) converge closely
+  const loudClip = path.join(dir, "loud.mp4");
+  const quietClip = path.join(dir, "quiet.mp4");
+  execFileSync(
+    ffmpegBin,
+    [
+      "-y",
+      "-f", "lavfi", "-i", "color=c=black:s=320x180:d=2:r=24",
+      "-f", "lavfi", "-i", "sine=frequency=440:duration=2",
+      "-af", "volume=0.9",
+      "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "128k",
+      loudClip,
+    ],
+    { stdio: "ignore", timeout: 20000 }
+  );
+  execFileSync(
+    ffmpegBin,
+    [
+      "-y",
+      "-f", "lavfi", "-i", "color=c=navy:s=320x180:d=2:r=24",
+      "-f", "lavfi", "-i", "sine=frequency=440:duration=2",
+      "-af", "volume=0.04",
+      "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "128k",
+      quietClip,
+    ],
+    { stdio: "ignore", timeout: 20000 }
+  );
+
+  const rawDiffDb = Math.abs(getMeanVolumeDb(loudClip) - getMeanVolumeDb(quietClip));
+  assert.ok(rawDiffDb > 18, `Expected large initial loudness gap (>18 dB), got ${rawDiffDb}`);
+
+  const outLoudnorm = path.join(dir, "out_loudnorm.mp4");
+  const loudRes = await concatVideos({
+    videoPaths: [loudClip, quietClip],
+    outputPath: outLoudnorm,
+    loudnessNormalize: true,
+  });
+  assert.equal(loudRes.engine, "ffmpeg-reencode");
+  const loudMeta = await probeVideoMeta(outLoudnorm);
+  assert.equal(loudMeta.hasAudio, true);
+  const firstHalfDb = getMeanVolumeDb(outLoudnorm, "atrim=0.2:1.8,volumedetect");
+  const secondHalfDb = getMeanVolumeDb(outLoudnorm, "atrim=2.2:3.8,volumedetect");
+  const normDiffDb = Math.abs(firstHalfDb - secondHalfDb);
+  assert.ok(
+    normDiffDb < 4.0,
+    `Expected loudnessNormalize to balance clips within 4 dB (got ${firstHalfDb} dB vs ${secondHalfDb} dB, diff ${normDiffDb.toFixed(2)} dB)`
+  );
+
+  // 2. BGM Sidechain Ducking: speech burst (0..1.5s @ 3500Hz) + silence (1.5..3.5s) mixed with continuous 200Hz BGM
+  const speechClip = path.join(dir, "speech_burst.mp4");
+  const bgmTone = path.join(dir, "bgm_200hz.wav");
+  execFileSync(
+    ffmpegBin,
+    [
+      "-y",
+      "-f", "lavfi", "-i", "color=c=darkslategray:s=320x180:d=3.5:r=24",
+      "-f", "lavfi", "-i", "sine=frequency=3500:duration=1.5",
+      "-f", "lavfi", "-i", "anullsrc=channel_layout=stereo:sample_rate=44100:d=2.0",
+      "-filter_complex", "[1:a]aformat=sample_fmts=fltp:sample_rates=44100:channel_layouts=stereo,volume=6.0[s1];[2:a]atrim=0:2.0,asetpts=PTS-STARTPTS[s2];[s1][s2]concat=n=2:v=0:a=1[a]",
+      "-map", "0:v", "-map", "[a]",
+      "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "128k",
+      speechClip,
+    ],
+    { stdio: "ignore", timeout: 20000 }
+  );
+  execFileSync(
+    ffmpegBin,
+    ["-y", "-f", "lavfi", "-i", "sine=frequency=200:duration=4", "-af", "volume=4.0", "-c:a", "pcm_s16le", bgmTone],
+    { stdio: "ignore", timeout: 20000 }
+  );
+
+  const outNoDuck = path.join(dir, "out_noduck.mp4");
+  const outDuck = path.join(dir, "out_duck.mp4");
+  await concatVideos({
+    videoPaths: [speechClip],
+    outputPath: outNoDuck,
+    bgmPath: bgmTone,
+    bgmVolume: 0.6,
+    bgmFadeOut: 0,
+    bgmDucking: false,
+  });
+  await concatVideos({
+    videoPaths: [speechClip],
+    outputPath: outDuck,
+    bgmPath: bgmTone,
+    bgmVolume: 0.6,
+    bgmFadeOut: 0,
+    bgmDucking: true,
+  });
+
+  // Steep cascaded lowpass isolates the 200Hz BGM cleanly from the 3500Hz speech burst
+  const bgmDuringSpeechUnducked = getMeanVolumeDb(
+    outNoDuck,
+    "atrim=0.3:1.3,lowpass=f=350,lowpass=f=350,volumedetect"
+  );
+  const bgmDuringSpeechDucked = getMeanVolumeDb(
+    outDuck,
+    "atrim=0.3:1.3,lowpass=f=350,lowpass=f=350,volumedetect"
+  );
+  const bgmDuringSilenceDucked = getMeanVolumeDb(
+    outDuck,
+    "atrim=2.3:3.2,lowpass=f=350,lowpass=f=350,volumedetect"
+  );
+  assert.ok(
+    bgmDuringSpeechDucked < bgmDuringSpeechUnducked - 8.0,
+    `Expected BGM ducking during speech (>8 dB attenuation): ducked=${bgmDuringSpeechDucked} dB vs unducked=${bgmDuringSpeechUnducked} dB`
+  );
+  assert.ok(
+    bgmDuringSilenceDucked > bgmDuringSpeechDucked + 8.0,
+    `Expected BGM to recover during silence: silence=${bgmDuringSilenceDucked} dB vs speech=${bgmDuringSpeechDucked} dB`
+  );
+
+  // 3. Subtitle burn-in: inline CJK + English SRT AND external .srt file, plus temp .ass cleanup check
+  const beforeTmpSubs = new Set(
+    fs.readdirSync(os.tmpdir()).filter((f) => f.startsWith("flow-sub-") && f.endsWith(".ass"))
+  );
+  const srtInline = [
+    "1",
+    "00:00:00,000 --> 00:00:02,000",
+    "你好世界 Hello World",
+    "",
+  ].join("\n");
+
+  const outInlineSub = path.join(dir, "out_inline_sub.mp4");
+  const subRes = await concatVideos({
+    videoPaths: [loudClip],
+    outputPath: outInlineSub,
+    subtitleText: srtInline,
+  });
+  assert.equal(subRes.clipCount, 1);
+  assert.equal(subRes.engine, "ffmpeg-reencode");
+  assert.ok(fs.statSync(outInlineSub).size > 1000);
+  const subMeta = await probeVideoMeta(outInlineSub);
+  assert.equal(subMeta.width, 320);
+  assert.equal(subMeta.height, 180);
+
+  const extSrtPath = path.join(dir, "dialogues.srt");
+  fs.writeFileSync(extSrtPath, srtInline, "utf8");
+  const outFileSub = path.join(dir, "out_file_sub.mp4");
+  const fileSubRes = await concatVideos({
+    videoPaths: [loudClip, quietClip],
+    outputPath: outFileSub,
+    subtitlePath: extSrtPath,
+  });
+  assert.equal(fileSubRes.clipCount, 2);
+  assert.ok(fs.statSync(outFileSub).size > 1000);
+
+  const afterTmpSubs = fs
+    .readdirSync(os.tmpdir())
+    .filter((f) => f.startsWith("flow-sub-") && f.endsWith(".ass") && !beforeTmpSubs.has(f));
+  assert.deepEqual(afterTmpSubs, [], "Temporary flow-sub-*.ass files must be cleaned up");
+
+  // 4. Real FFmpeg ASS burn-in with special chars (', [, ], ,, ;, =) in path + pixel luma verification
+  const getMeanLuma = (filePath) => {
+    const proc = spawnSync(
+      ffmpegBin,
+      ["-hide_banner", "-i", filePath, "-vf", "signalstats,metadata=print:file=-", "-frames:v", "5", "-f", "null", "-"],
+      { encoding: "utf8", timeout: 20000 }
+    );
+    assert.equal(proc.status, 0, `signalstats failed: ${proc.stderr}`);
+    const matches = [...(proc.stdout || "").matchAll(/lavfi\.signalstats\.YAVG=([0-9.]+)/g)];
+    assert.ok(matches.length > 0, `Could not parse YAVG from: ${proc.stdout}`);
+    return matches.reduce((sum, m) => sum + Number(m[1]), 0) / matches.length;
+  };
+
+  const specialSubPath = path.join(dir, "alice's [sub],1;2=test.ass");
+  fs.writeFileSync(specialSubPath, srtToAss(srtInline, { width: 320, height: 180 }), "utf8");
+  const specialPlan = buildConcatFilterComplex(
+    [{ duration: 2.0, width: 320, height: 180, hasAudio: false }],
+    { assFilePath: specialSubPath }
+  );
+  const outSpecialSub = path.join(dir, "out_special_sub.mp4");
+  const specialProc = spawnSync(
+    ffmpegBin,
+    [
+      "-hide_banner", "-loglevel", "error", "-y",
+      "-i", loudClip,
+      "-filter_complex", specialPlan.filterComplex,
+      "-map", specialPlan.videoMap,
+      "-an", "-c:v", "libx264", "-preset", "veryfast", "-crf", "20", "-pix_fmt", "yuv420p",
+      outSpecialSub,
+    ],
+    { encoding: "utf8", timeout: 20000 }
+  );
+  assert.equal(specialProc.status, 0, `Special-char ASS path burn-in failed: ${specialProc.stderr}`);
+  const plainBlackLuma = getMeanLuma(loudClip);
+  const burnedSubLuma = getMeanLuma(outSpecialSub);
+  assert.ok(
+    burnedSubLuma > plainBlackLuma + 0.5,
+    `Expected burned white subtitles to increase frame luma: burned=${burnedSubLuma} vs plain=${plainBlackLuma}`
+  );
+
+  // 5. Temp .ass cleanup on FFmpeg failure (corrupt input clip)
+  const corruptClip = path.join(dir, "corrupt.mp4");
+  fs.writeFileSync(corruptClip, "not-a-valid-mp4-stream");
+  await assert.rejects(
+    () =>
+      concatVideos({
+        videoPaths: [corruptClip],
+        outputPath: path.join(dir, "corrupt_out.mp4"),
+        subtitleText: srtInline,
+      }),
+    (err) => err instanceof FlowStoreError && err.code === "VIDEO_CONCAT_FAILED"
+  );
+  const afterFailTmpSubs = fs
+    .readdirSync(os.tmpdir())
+    .filter((f) => f.startsWith("flow-sub-") && f.endsWith(".ass") && !beforeTmpSubs.has(f));
+  assert.deepEqual(afterFailTmpSubs, [], "Temporary flow-sub-*.ass must be cleaned up even when FFmpeg fails");
+
+  // 6. Malformed/unparseable subtitleText or .srt file throws INVALID_ARGUMENT (never silently dropped)
+  await assert.rejects(
+    () =>
+      concatVideos({
+        videoPaths: [loudClip],
+        outputPath: path.join(dir, "bad_sub_text.mp4"),
+        subtitleText: "totally invalid subtitle garbage",
+      }),
+    (err) => err instanceof FlowStoreError && err.code === "INVALID_ARGUMENT"
+  );
+  const badSrtFile = path.join(dir, "bad.srt");
+  fs.writeFileSync(badSrtFile, "1\n00:00:05,000 --> 00:00:02,000\nreversed only\n", "utf8");
+  await assert.rejects(
+    () =>
+      concatVideos({
+        videoPaths: [loudClip],
+        outputPath: path.join(dir, "bad_sub_file.mp4"),
+        subtitlePath: badSrtFile,
+      }),
+    (err) => err instanceof FlowStoreError && err.code === "INVALID_ARGUMENT"
+  );
+
+  // 7. bgmDucking=true with silent-only video clips + BGM succeeds cleanly, and loudnessNormalize=true on silent clips preserves stream copy
+  const silent1 = path.join(dir, "silent1.mp4");
+  const silent2 = path.join(dir, "silent2.mp4");
+  execFileSync(
+    ffmpegBin,
+    ["-y", "-f", "lavfi", "-i", "color=c=green:s=320x180:d=1:r=24", "-c:v", "libx264", "-pix_fmt", "yuv420p", silent1],
+    { stdio: "ignore", timeout: 20000 }
+  );
+  execFileSync(
+    ffmpegBin,
+    ["-y", "-f", "lavfi", "-i", "color=c=purple:s=320x180:d=1:r=24", "-c:v", "libx264", "-pix_fmt", "yuv420p", silent2],
+    { stdio: "ignore", timeout: 20000 }
+  );
+
+  const outSilentDuck = path.join(dir, "out_silent_duck.mp4");
+  const silentDuckRes = await concatVideos({
+    videoPaths: [silent1, silent2],
+    outputPath: outSilentDuck,
+    bgmPath: bgmTone,
+    bgmVolume: 0.4,
+    bgmDucking: true,
+  });
+  assert.equal(silentDuckRes.clipCount, 2);
+  assert.equal((await probeVideoMeta(outSilentDuck)).hasAudio, true);
+
+  const outSilentLoudCopy = path.join(dir, "out_silent_loud_copy.mp4");
+  const silentLoudRes = await concatVideos({
+    videoPaths: [silent1, silent2],
+    outputPath: outSilentLoudCopy,
+    loudnessNormalize: true,
+  });
+  assert.equal(
+    silentLoudRes.engine,
+    "ffmpeg-copy",
+    "Silent-only clips with loudnessNormalize=true should preserve lossless stream copy fast path"
+  );
 });

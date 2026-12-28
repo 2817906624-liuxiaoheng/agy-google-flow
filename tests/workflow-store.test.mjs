@@ -791,7 +791,7 @@ test("patchWorkflow cleans stale video_concat slots and importWorkflow enforces 
   assert.equal(shrunk.edges.some((e) => e.id === "e_c3"), false);
   assert.equal(shrunk.edges.length, 2);
 
-  // Import sanitization for video_concat.bgmPath & tts_lipsync.refAudioPath
+  // Import sanitization for video_concat.bgmPath, video_concat.subtitlePath & tts_lipsync.refAudioPath
   const audioDirty = {
     format: "google-flow-workflow",
     version: 1,
@@ -804,7 +804,16 @@ test("patchWorkflow cleans stale video_concat slots and importWorkflow enforces 
           id: "cat1",
           type: "video_concat",
           position: { x: 0, y: 0 },
-          data: { config: { slots: ["clip_1", "clip_2"], bgmPath: "C:\\Users\\alice\\music\\track.mp3" } },
+          data: {
+            config: {
+              slots: ["clip_1", "clip_2"],
+              bgmPath: "C:\\Users\\alice\\music\\track.mp3",
+              loudnessNormalize: true,
+              bgmDucking: true,
+              subtitlePath: "C:\\Users\\alice\\subs\\ep01.srt",
+              subtitleText: "1\n00:00:00,000 --> 00:00:02,000\n你好",
+            },
+          },
         },
         {
           id: "tts1",
@@ -821,8 +830,20 @@ test("patchWorkflow cleans stale video_concat slots and importWorkflow enforces 
   const impTts = importedAudio.nodes.find((n) => n.id === "tts1");
   assert.equal(impCat.data.config.bgmPath, "");
   assert.equal(impCat.data.config.bgmPlaceholderFilename, "track.mp3");
+  assert.equal(impCat.data.config.subtitlePath, "");
+  assert.equal(impCat.data.config.subtitlePlaceholderFilename, "ep01.srt");
+  assert.equal(impCat.data.config.subtitleText, "1\n00:00:00,000 --> 00:00:02,000\n你好");
+  assert.equal(impCat.data.config.loudnessNormalize, true);
+  assert.equal(impCat.data.config.bgmDucking, true);
   assert.equal(impTts.data.config.refAudioPath, "");
   assert.equal(impTts.data.config.refAudioPlaceholderFilename, "sample.wav");
+
+  // Export also strips video_concat.subtitlePath while keeping subtitlePlaceholderFilename & subtitleText
+  const exportedAudio = wfStore.exportWorkflow(importedAudio.id);
+  const expCat = exportedAudio.workflow.nodes.find((n) => n.id === "cat1");
+  assert.equal(expCat.data.config.subtitlePath, "");
+  assert.equal(expCat.data.config.subtitlePlaceholderFilename, "ep01.srt");
+  assert.equal(expCat.data.config.subtitleText, "1\n00:00:00,000 --> 00:00:02,000\n你好");
 
   // Import rejects > 100 nodes
   const tooManyNodes = {

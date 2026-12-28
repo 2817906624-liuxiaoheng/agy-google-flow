@@ -517,12 +517,153 @@ test("video_gen & video_concat cache fingerprints remain backward-compatible whe
         bgmVolume: 0.35,
         muteOriginalAudio: false,
         bgmFadeOut: 1.0,
+        loudnessNormalize: false,
+        bgmDucking: false,
+        subtitlePath: "",
+        subtitlePlaceholderFilename: "ignored.srt",
+        subtitleText: "",
       },
     },
   };
   const fpConcatLegacy = runner._computeNodeFingerprint(legacyConcatNode, emptyWf, resolvedOutputs, resolvedFingerprints);
   const fpConcatNew = runner._computeNodeFingerprint(newDefaultConcatNode, emptyWf, resolvedOutputs, resolvedFingerprints);
-  assert.equal(fpConcatNew, fpConcatLegacy, "Default unused BGM fields must preserve legacy video_concat fingerprint");
+  assert.equal(
+    fpConcatNew,
+    fpConcatLegacy,
+    "Default unused BGM, mastering & subtitle fields must preserve legacy video_concat fingerprint"
+  );
+
+  // Enabling loudnessNormalize, subtitleText, or modifying subtitlePath invalidates fingerprint
+  const fpLoudnorm = runner._computeNodeFingerprint(
+    { ...newDefaultConcatNode, data: { config: { ...newDefaultConcatNode.data.config, loudnessNormalize: true } } },
+    emptyWf,
+    resolvedOutputs,
+    resolvedFingerprints
+  );
+  assert.notEqual(fpLoudnorm, fpConcatLegacy, "loudnessNormalize=true must change fingerprint");
+
+  const fpSubText = runner._computeNodeFingerprint(
+    {
+      ...newDefaultConcatNode,
+      data: { config: { ...newDefaultConcatNode.data.config, subtitleText: "1\n00:00:00,000 --> 00:00:01,000\nHi" } },
+    },
+    emptyWf,
+    resolvedOutputs,
+    resolvedFingerprints
+  );
+  assert.notEqual(fpSubText, fpConcatLegacy, "Non-empty subtitleText must change fingerprint");
+
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "flow-sub-fp-"));
+  t.after(() => fs.rmSync(tmpDir, { recursive: true, force: true }));
+  const subFile = path.join(tmpDir, "sub.srt");
+  fs.writeFileSync(subFile, "1\n00:00:00,000 --> 00:00:01,000\nLine A\n", "utf8");
+  const subNode = {
+    ...newDefaultConcatNode,
+    data: { config: { ...newDefaultConcatNode.data.config, subtitlePath: subFile } },
+  };
+  const fpSubFile1 = runner._computeNodeFingerprint(subNode, emptyWf, resolvedOutputs, resolvedFingerprints);
+  assert.notEqual(fpSubFile1, fpConcatLegacy);
+  fs.writeFileSync(subFile, "1\n00:00:00,000 --> 00:00:01,000\nLine B\n", "utf8");
+  const fpSubFile2 = runner._computeNodeFingerprint(subNode, emptyWf, resolvedOutputs, resolvedFingerprints);
+  assert.notEqual(fpSubFile2, fpSubFile1, "Editing subtitle file content must invalidate fingerprint");
+});
+
+test("video_concat runner supports 1-clip mastering/subtitles, forwards options, and validates uploaded subtitles", async (t) => {
+  const { store, workflowStore } = setupEnv(t);
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "flow-concat-master-"));
+  t.after(() => fs.rmSync(tmpDir, { recursive: true, force: true }));
+
+  const clip1 = path.join(tmpDir, "clip1.mp4");
+  fs.writeFileSync(clip1, "fake-mp4-bytes");
+  const srtFile = path.join(tmpDir, "captions.srt");
+  fs.writeFileSync(srtFile, "1\n00:00:00,000 --> 00:00:02,000\n测试字幕\n", "utf8");
+
+  // Upload helper allows .srt/.ass only when allowSubtitle is true
+  const srtB64 = Buffer.from("1\n00:00:00,000 --> 00:00:01,000\nHi\n", "utf8").toString("base64");
+  assert.throws(
+    () => store.saveUploadedReference({ filename: "cap.srt", dataBase64: srtB64, allowSubtitle: false }),
+    (err) => err instanceof FlowStoreError && err.code === "INVALID_ARGUMENT"
+  );
+  const uploadedSub = store.saveUploadedReference({
+    filename: "cap.srt",
+    dataBase64: srtB64,
+    allowSubtitle: true,
+  });
+  assert.equal(uploadedSub.ok, true);
+  assert.ok(uploadedSub.path.endsWith(".srt"));
+
+  const concatCalls = [];
+  const runner = new FlowWorkflowRunner({
+    store,
+    workflowStore,
+    jobRunner: { enqueue() {}, waitForJob: async () => null, cancel() {} },
+    videoConcatenator: async (opts) => {
+      concatCalls.push(opts);
+      fs.writeFileSync(opts.outputPath, "mastered-mp4");
+      return { outputPath: opts.outputPath, clipCount: opts.videoPaths.length, transition: "none" };
+    },
+  });
+
+  const wf = workflowStore.saveWorkflow({
+    name: "Single Clip Mastering",
+    nodes: [
+      {
+        id: "vin1",
+        type: "video_input",
+        position: { x: 0, y: 0 },
+        data: { config: { videoPath: clip1, precompress: false, targetResolution: "original", maxFps: 24 } },
+      },
+      {
+        id: "cat1",
+        type: "video_concat",
+        position: { x: 320, y: 0 },
+        data: {
+          config: {
+            slots: ["clip_1", "clip_2"],
+            loudnessNormalize: true,
+            bgmDucking: false,
+            subtitlePath: srtFile,
+            subtitleText: "",
+          },
+        },
+      },
+    ],
+    edges: [{ id: "e1", source: "vin1", sourceHandle: "video", target: "cat1", targetHandle: "clip_1" }],
+  });
+
+  const started = await runner.startRun({ workflowId: wf.id });
+  const waited = await runner.waitForRun(started.run.id, 10000);
+  assert.equal(waited.run.status, "completed");
+  assert.equal(concatCalls.length, 1);
+  assert.equal(concatCalls[0].loudnessNormalize, true);
+  assert.equal(concatCalls[0].bgmDucking, false);
+  assert.equal(concatCalls[0].subtitlePath, path.resolve(srtFile));
+
+  // Oversized subtitle file (> 2 MiB) is rejected without reading into memory during execution or fingerprint
+  const bigSrt = path.join(tmpDir, "oversized.srt");
+  fs.writeFileSync(bigSrt, Buffer.alloc(2 * 1024 * 1024 + 16, 0x41));
+  const wfBigSub = workflowStore.saveWorkflow({
+    name: "Oversized Subtitle Guard",
+    nodes: [
+      {
+        id: "vin1",
+        type: "video_input",
+        position: { x: 0, y: 0 },
+        data: { config: { videoPath: clip1, precompress: false, targetResolution: "original", maxFps: 24 } },
+      },
+      {
+        id: "cat1",
+        type: "video_concat",
+        position: { x: 320, y: 0 },
+        data: { config: { slots: ["clip_1", "clip_2"], subtitlePath: bigSrt } },
+      },
+    ],
+    edges: [{ id: "e1", source: "vin1", sourceHandle: "video", target: "cat1", targetHandle: "clip_1" }],
+  });
+  const bigStarted = await runner.startRun({ workflowId: wfBigSub.id });
+  const bigWaited = await runner.waitForRun(bigStarted.run.id, 10000);
+  assert.equal(bigWaited.run.status, "failed");
+  assert.equal(bigWaited.run.errorCode, "INVALID_ARGUMENT");
 });
 
 test("motion_script node compiles upstream subject + timeline beats into structured prompt for downstream video_gen", async (t) => {

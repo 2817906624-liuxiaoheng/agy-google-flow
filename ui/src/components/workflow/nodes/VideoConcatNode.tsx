@@ -1,6 +1,6 @@
 import * as React from "react";
 import { useNodeConnections, type NodeProps } from "@xyflow/react";
-import { ArrowDown, ArrowUp, Download, Eye, Film, Music, Plus, Trash2, Upload, X } from "lucide-react";
+import { ArrowDown, ArrowUp, Download, Eye, FileText, Film, Music, Plus, Trash2, Upload, X } from "lucide-react";
 import { useI18n } from "../../../lib/i18n";
 import { basenameOf } from "../../../lib/studio-utils";
 import type { VideoConcatNodeConfig, VideoConcatTransition } from "../../../lib/workflow-types";
@@ -50,7 +50,13 @@ export const VideoConcatNode: React.FC<NodeProps<RfWorkflowNode>> = ({ id, data,
   const bgmVolume = Math.max(0, Math.min(2, Number(cfg.bgmVolume ?? 0.35)));
   const muteOriginalAudio = Boolean(cfg.muteOriginalAudio);
   const bgmFadeOut = Math.max(0, Math.min(5, Math.round(Number(cfg.bgmFadeOut ?? 1.0) * 10) / 10));
+  const loudnessNormalize = Boolean(cfg.loudnessNormalize);
+  const bgmDucking = Boolean(cfg.bgmDucking);
+  const subtitlePath = typeof cfg.subtitlePath === "string" ? cfg.subtitlePath.trim() : "";
+  const subtitleText = typeof cfg.subtitleText === "string" ? cfg.subtitleText : "";
+  const hasInlineSubtitles = !subtitlePath && Boolean(subtitleText.trim());
   const bgmInputId = `wf-bgm-input-${id}`;
+  const subtitleInputId = `wf-subtitle-input-${id}`;
 
   const bgmConnections = useNodeConnections({
     id,
@@ -302,6 +308,7 @@ export const VideoConcatNode: React.FC<NodeProps<RfWorkflowNode>> = ({ id, data,
           <label className="wf-checkbox-row">
             <input
               type="checkbox"
+              data-wf-concat-field="muteOriginalAudio"
               checked={muteOriginalAudio}
               disabled={runtime.isPreset}
               onChange={(e) => {
@@ -314,6 +321,110 @@ export const VideoConcatNode: React.FC<NodeProps<RfWorkflowNode>> = ({ id, data,
             />
             <span>{t("wfConcatMuteOrig")}</span>
           </label>
+
+          {!muteOriginalAudio ? (
+            <label className="wf-checkbox-row">
+              <input
+                type="checkbox"
+                data-wf-concat-field="loudnessNormalize"
+                checked={loudnessNormalize}
+                disabled={runtime.isPreset}
+                onChange={(e) => {
+                  const checked = e.target.checked;
+                  runtime.onUpdateNodeConfig(id, (prev) => ({
+                    ...prev,
+                    loudnessNormalize: checked,
+                  }));
+                }}
+              />
+              <span>{t("wfConcatLoudnessNormalize")}</span>
+            </label>
+          ) : null}
+
+          {hasAnyBgm && !muteOriginalAudio ? (
+            <label className="wf-checkbox-row">
+              <input
+                type="checkbox"
+                data-wf-concat-field="bgmDucking"
+                checked={bgmDucking}
+                disabled={runtime.isPreset}
+                onChange={(e) => {
+                  const checked = e.target.checked;
+                  runtime.onUpdateNodeConfig(id, (prev) => ({
+                    ...prev,
+                    bgmDucking: checked,
+                  }));
+                }}
+              />
+              <span>{t("wfConcatBgmDucking")}</span>
+            </label>
+          ) : null}
+        </div>
+
+        <div className="wf-field">
+          <div className="row-between">
+            <label>{t("wfConcatSubtitlesLabel")}</label>
+            {!subtitlePath && !hasInlineSubtitles ? (
+              <>
+                <label
+                  htmlFor={subtitleInputId}
+                  className="btn btn-xs"
+                  style={
+                    runtime.isPreset || runtime.busyUpload
+                      ? { opacity: 0.5, pointerEvents: "none" }
+                      : undefined
+                  }
+                >
+                  <Upload size={11} strokeWidth={2} aria-hidden="true" />
+                  <span>{t("wfConcatSubtitleUpload")}</span>
+                </label>
+                <input
+                  id={subtitleInputId}
+                  className="hidden-file-input"
+                  type="file"
+                  accept=".srt,.ass"
+                  disabled={runtime.isPreset || runtime.busyUpload}
+                  onChange={(e) => {
+                    const file = e.target.files?.[0];
+                    e.target.value = "";
+                    if (file) {
+                      runtime.onUploadMediaToNode(id, file, "subtitle");
+                    }
+                  }}
+                />
+              </>
+            ) : null}
+          </div>
+
+          {subtitlePath || hasInlineSubtitles ? (
+            <div
+              className="wf-concat-slot-row"
+              data-wf-concat-subtitle-active="true"
+              title={subtitlePath || t("wfConcatSubtitleInline")}
+            >
+              <FileText size={11} strokeWidth={2} aria-hidden="true" style={{ flexShrink: 0 }} />
+              <span className="wf-concat-slot-name">
+                {subtitlePath ? basenameOf(subtitlePath) : t("wfConcatSubtitleInline")}
+              </span>
+              <button
+                type="button"
+                className="wf-slot-icon-btn is-danger"
+                title={t("wfConcatSubtitleClear")}
+                aria-label={t("wfConcatSubtitleClear")}
+                disabled={runtime.isPreset}
+                onClick={() =>
+                  runtime.onUpdateNodeConfig(id, (prev) => ({
+                    ...prev,
+                    subtitlePath: "",
+                    subtitlePlaceholderFilename: undefined,
+                    subtitleText: "",
+                  }))
+                }
+              >
+                <X size={11} strokeWidth={2} aria-hidden="true" />
+              </button>
+            </div>
+          ) : null}
         </div>
       </div>
 

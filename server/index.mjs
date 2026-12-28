@@ -1188,15 +1188,19 @@ server.registerTool(
       mimeType: z.string().optional(),
       dataBase64: z.string().min(1),
       allowAudio: z.boolean().optional(),
+      allowSubtitle: z.boolean().optional(),
+      subtitleOnly: z.boolean().optional(),
     },
     _meta: { ui: { visibility: ["app"] } },
   },
-  wrapTool(async ({ filename, mimeType, dataBase64, allowAudio }) => {
+  wrapTool(async ({ filename, mimeType, dataBase64, allowAudio, allowSubtitle, subtitleOnly }) => {
     const res = store.saveUploadedReference({
       filename,
       mimeType,
       dataBase64,
       allowAudio: Boolean(allowAudio),
+      allowSubtitle: Boolean(allowSubtitle),
+      subtitleOnly: Boolean(subtitleOnly),
     });
     return {
       content: [{ type: "text", text: "uploaded" }],

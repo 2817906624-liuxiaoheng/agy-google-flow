@@ -323,6 +323,11 @@ export const VideoConcatConfigSchema = z
     bgmVolume: z.number().min(0).max(2).default(0.35),
     muteOriginalAudio: z.boolean().default(false),
     bgmFadeOut: z.number().min(0).max(5).default(1.0),
+    loudnessNormalize: z.boolean().default(false),
+    bgmDucking: z.boolean().default(false),
+    subtitlePath: z.string().default(""),
+    subtitlePlaceholderFilename: z.string().optional(),
+    subtitleText: z.string().max(100000).default(""),
   })
   .default({
     slots: ["clip_1", "clip_2"],
@@ -332,6 +337,10 @@ export const VideoConcatConfigSchema = z
     bgmVolume: 0.35,
     muteOriginalAudio: false,
     bgmFadeOut: 1.0,
+    loudnessNormalize: false,
+    bgmDucking: false,
+    subtitlePath: "",
+    subtitleText: "",
   })
   .transform((cfg) => ({
     slots: normalizeVideoConcatSlots(cfg.slots),
@@ -342,6 +351,13 @@ export const VideoConcatConfigSchema = z
     bgmVolume: Math.round(cfg.bgmVolume * 100) / 100,
     muteOriginalAudio: Boolean(cfg.muteOriginalAudio),
     bgmFadeOut: Math.round(cfg.bgmFadeOut * 10) / 10,
+    loudnessNormalize: Boolean(cfg.loudnessNormalize),
+    bgmDucking: Boolean(cfg.bgmDucking),
+    subtitlePath: String(cfg.subtitlePath || "").trim(),
+    ...(cfg.subtitlePlaceholderFilename
+      ? { subtitlePlaceholderFilename: cfg.subtitlePlaceholderFilename }
+      : {}),
+    subtitleText: String(cfg.subtitleText || ""),
   }));
 
 export const VideoInputConfigSchema = z
@@ -861,6 +877,15 @@ export function projectSanitizedWorkflowForExport(workflow, exportedAt = new Dat
         cfg.bgmPlaceholderFilename = bgmName;
       } else {
         delete cfg.bgmPlaceholderFilename;
+      }
+      const subtitleName = extractCrossPlatformBasename(
+        cfg.subtitlePath || cfg.subtitlePlaceholderFilename || ""
+      );
+      cfg.subtitlePath = "";
+      if (subtitleName) {
+        cfg.subtitlePlaceholderFilename = subtitleName;
+      } else {
+        delete cfg.subtitlePlaceholderFilename;
       }
       cleanConfig = cfg;
     } else if (node.type === "video_input") {

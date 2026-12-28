@@ -4,7 +4,9 @@ import crypto from "node:crypto";
 import {
   estimateJobCredits,
   FlowStoreError,
+  SUBTITLE_MAX_BYTES,
   SUPPORTED_AUDIO_INPUT_EXTS,
+  SUPPORTED_SUBTITLE_INPUT_EXTS,
   validateMediaInputPaths,
 } from "./store.mjs";
 import { sanitizeErrorMessage } from "./browser.mjs";
@@ -242,6 +244,30 @@ function canonicalizeConfigForFingerprint(nodeType, rawConfig, { hasWiredBgm = f
       delete cfg.bgmVolume;
       delete cfg.muteOriginalAudio;
       delete cfg.bgmFadeOut;
+    }
+    // Omit default/empty audio mastering & subtitle fields to preserve legacy fingerprints
+    if (!cfg.loudnessNormalize || muteOrig) {
+      delete cfg.loudnessNormalize;
+    } else {
+      cfg.loudnessNormalize = true;
+    }
+    if (!cfg.bgmDucking || !hasBgm || muteOrig) {
+      delete cfg.bgmDucking;
+    } else {
+      cfg.bgmDucking = true;
+    }
+    delete cfg.subtitlePlaceholderFilename;
+    const cleanSubPath = String(cfg.subtitlePath || "").trim();
+    if (!cleanSubPath) {
+      delete cfg.subtitlePath;
+    } else {
+      cfg.subtitlePath = cleanSubPath;
+    }
+    const cleanSubText = String(cfg.subtitleText || "");
+    if (!cleanSubText.trim()) {
+      delete cfg.subtitleText;
+    } else {
+      cfg.subtitleText = cleanSubText;
     }
   } else if (nodeType === "video_upscale") {
     // Keep cache fingerprint backward-compatible for targetFps="keep" & general preset,
@@ -908,6 +934,43 @@ export class FlowWorkflowRunner {
           fileMeta = { refAudioMissing: true };
         }
       }
+    } else if (node.type === "video_concat") {
+      const rawSubPath = String(node.data?.config?.subtitlePath || "").trim();
+      if (rawSubPath) {
+        if (rawSubPath.includes("\0")) {
+          fileMeta = { subtitleInvalid: true };
+        } else {
+          try {
+            const absSub = path.resolve(rawSubPath);
+            const subExt = path.extname(absSub).toLowerCase();
+            const st = fs.statSync(absSub);
+            if (
+              !SUPPORTED_SUBTITLE_INPUT_EXTS.has(subExt) ||
+              !st.isFile() ||
+              st.size <= 0 ||
+              st.size > SUBTITLE_MAX_BYTES
+            ) {
+              fileMeta = {
+                subtitleInvalid: true,
+                subtitleSize: st.size,
+                subtitleMtimeMs: st.mtimeMs,
+              };
+            } else {
+              const subSha256 = crypto
+                .createHash("sha256")
+                .update(fs.readFileSync(absSub))
+                .digest("hex");
+              fileMeta = {
+                subtitleSize: st.size,
+                subtitleMtimeMs: st.mtimeMs,
+                subtitleSha256: subSha256,
+              };
+            }
+          } catch {
+            fileMeta = { subtitleMissing: true };
+          }
+        }
+      }
     }
 
     const hasWiredBgm =
@@ -1223,11 +1286,38 @@ export class FlowWorkflowRunner {
       const cfgBgm = typeof cfg.bgmPath === "string" ? cfg.bgmPath.trim() : "";
       const effectiveBgmPath = wiredBgm || cfgBgm;
       const muteOriginalAudio = Boolean(cfg.muteOriginalAudio);
+      const loudnessNormalize = Boolean(cfg.loudnessNormalize);
+      const bgmDucking = Boolean(cfg.bgmDucking);
+      const rawSubtitlePath = typeof cfg.subtitlePath === "string" ? cfg.subtitlePath.trim() : "";
+      const subtitleText = typeof cfg.subtitleText === "string" ? cfg.subtitleText : "";
+
+      let validatedSubtitlePath = "";
+      if (rawSubtitlePath) {
+        const subInfo = assertValidLocalFile(
+          rawSubtitlePath,
+          "字幕",
+          SUPPORTED_SUBTITLE_INPUT_EXTS
+        );
+        if (subInfo.size > SUBTITLE_MAX_BYTES) {
+          throw new FlowStoreError(
+            "INVALID_ARGUMENT",
+            `字幕文件超过 ${Math.round(SUBTITLE_MAX_BYTES / (1024 * 1024))} MiB 大小上限：${subInfo.absPath}`
+          );
+        }
+        validatedSubtitlePath = subInfo.absPath;
+      }
+      const hasSubtitles = Boolean(validatedSubtitlePath || subtitleText.trim());
 
       if (videoPaths.length === 0) {
         throw new FlowStoreError("INVALID_ARGUMENT", "视频拼接节点至少需要连接 1 段上游视频");
       }
-      if (videoPaths.length < 2 && !effectiveBgmPath && !muteOriginalAudio) {
+      if (
+        videoPaths.length < 2 &&
+        !effectiveBgmPath &&
+        !muteOriginalAudio &&
+        !loudnessNormalize &&
+        !hasSubtitles
+      ) {
         throw new FlowStoreError(
           "INVALID_ARGUMENT",
           "未连接背景音乐且未静音原声时，视频拼接节点至少需要连接 2 段上游视频"
@@ -1253,6 +1343,10 @@ export class FlowWorkflowRunner {
         bgmVolume: cfg.bgmVolume ?? 0.35,
         muteOriginalAudio,
         bgmFadeOut: cfg.bgmFadeOut ?? 1.0,
+        loudnessNormalize,
+        bgmDucking,
+        subtitlePath: validatedSubtitlePath,
+        subtitleText,
         signal,
       }).then((res) => ({
         kind: "completed",

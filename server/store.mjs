@@ -32,6 +32,7 @@ export const IMAGE_PREVIEW_MAX_BYTES = 4 * 1024 * 1024;
 export const VIDEO_PREVIEW_MAX_BYTES = 8 * 1024 * 1024;
 export const UPLOAD_MAX_BYTES = 10 * 1024 * 1024;
 export const UPLOAD_MAX_BASE64_CHARS = 14 * 1024 * 1024;
+export const SUBTITLE_MAX_BYTES = 2 * 1024 * 1024;
 
 export const SUPPORTED_MEDIA_INPUT_EXTS = new Set([
   ".png",
@@ -51,6 +52,8 @@ export const SUPPORTED_AUDIO_INPUT_EXTS = new Set([
   ".ogg",
   ".flac",
 ]);
+
+export const SUPPORTED_SUBTITLE_INPUT_EXTS = new Set([".srt", ".ass"]);
 
 const EXT_BY_IMAGE_MIME = {
   "image/png": ".png",
@@ -75,6 +78,13 @@ const EXT_BY_AUDIO_MIME = {
   "audio/aac": ".aac",
   "audio/ogg": ".ogg",
   "audio/flac": ".flac",
+};
+
+const EXT_BY_SUBTITLE_MIME = {
+  "application/x-subrip": ".srt",
+  "text/srt": ".srt",
+  "text/x-ssa": ".ass",
+  "text/x-ass": ".ass",
 };
 
 export const IMAGE_MODELS = [
@@ -175,6 +185,8 @@ const MIME_BY_EXT = {
   ".aac": "audio/aac",
   ".ogg": "audio/ogg",
   ".flac": "audio/flac",
+  ".srt": "application/x-subrip",
+  ".ass": "text/x-ssa",
 };
 
 export function guessMimeType(filePath) {
@@ -1647,7 +1659,14 @@ export class FlowStore {
     };
   }
 
-  saveUploadedReference({ filename, mimeType, dataBase64, allowAudio = false } = {}) {
+  saveUploadedReference({
+    filename,
+    mimeType,
+    dataBase64,
+    allowAudio = false,
+    allowSubtitle = false,
+    subtitleOnly = false,
+  } = {}) {
     if (typeof filename !== "string" || !filename.trim() || filename.includes("\0")) {
       throw new FlowStoreError("INVALID_ARGUMENT", "Invalid filename for uploaded reference.");
     }
@@ -1696,9 +1715,16 @@ export class FlowStore {
 
     const baseRaw = path.basename(trimmedFilename.replace(/\\/g, "/"));
     const rawExt = path.extname(baseRaw).toLowerCase();
-    const allowedExts = allowAudio
-      ? new Set([...SUPPORTED_MEDIA_INPUT_EXTS, ...SUPPORTED_AUDIO_INPUT_EXTS])
-      : SUPPORTED_MEDIA_INPUT_EXTS;
+    const allowSub = Boolean(allowSubtitle || subtitleOnly);
+    const allowedExts = subtitleOnly
+      ? new Set(SUPPORTED_SUBTITLE_INPUT_EXTS)
+      : new Set(SUPPORTED_MEDIA_INPUT_EXTS);
+    if (!subtitleOnly && allowAudio) {
+      for (const e of SUPPORTED_AUDIO_INPUT_EXTS) allowedExts.add(e);
+    }
+    if (!subtitleOnly && allowSub) {
+      for (const e of SUPPORTED_SUBTITLE_INPUT_EXTS) allowedExts.add(e);
+    }
     let ext = "";
     if (rawExt !== "") {
       if (!allowedExts.has(rawExt)) {
@@ -1713,14 +1739,43 @@ export class FlowStore {
         .trim()
         .toLowerCase()
         .split(";")[0];
-      ext =
-        EXT_BY_IMAGE_MIME[effectiveMime] ||
-        (allowAudio ? EXT_BY_AUDIO_MIME[effectiveMime] || "" : "");
+      ext = subtitleOnly
+        ? EXT_BY_SUBTITLE_MIME[effectiveMime] || ""
+        : EXT_BY_IMAGE_MIME[effectiveMime] ||
+          (allowAudio ? EXT_BY_AUDIO_MIME[effectiveMime] || "" : "") ||
+          (allowSub ? EXT_BY_SUBTITLE_MIME[effectiveMime] || "" : "");
       if (!ext || !allowedExts.has(ext)) {
         throw new FlowStoreError(
           "INVALID_ARGUMENT",
-          `Cannot determine supported ${allowAudio ? "media" : "image"} extension from filename or mimeType (${effectiveMime || "none"}).`
+          `Cannot determine supported ${subtitleOnly ? "subtitle" : allowAudio || allowSub ? "media" : "image"} extension from filename or mimeType (${effectiveMime || "none"}).`
         );
+      }
+    }
+
+    if (SUPPORTED_SUBTITLE_INPUT_EXTS.has(ext)) {
+      if (buf.length > SUBTITLE_MAX_BYTES) {
+        throw new FlowStoreError(
+          "INVALID_ARGUMENT",
+          `Subtitle file exceeds maximum allowed size (${SUBTITLE_MAX_BYTES} bytes, got ${buf.length}).`
+        );
+      }
+      if (buf.includes(0)) {
+        throw new FlowStoreError(
+          "INVALID_ARGUMENT",
+          "Subtitle file contains invalid binary null bytes."
+        );
+      }
+      let decodedSubtitle = "";
+      try {
+        decodedSubtitle = new TextDecoder("utf-8", { fatal: true }).decode(buf);
+      } catch {
+        throw new FlowStoreError(
+          "INVALID_ARGUMENT",
+          "Subtitle file must be valid UTF-8 text."
+        );
+      }
+      if (!decodedSubtitle.trim()) {
+        throw new FlowStoreError("INVALID_ARGUMENT", "Subtitle file cannot be empty.");
       }
     }
 
