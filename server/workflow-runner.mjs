@@ -735,6 +735,124 @@ export class FlowWorkflowRunner {
     }
   }
 
+  notifyRunChanged(runId) {
+    this._notifyWaiters(runId);
+  }
+
+  isRunSettled(runId, run = null) {
+    const target = run || this.workflowStore.getRun(runId);
+    if (!target) return true;
+    return WAIT_STOP_STATUSES.has(target.status) && !this.activeRuns.has(runId);
+  }
+
+  async waitForRunTransition(runId, { timeoutMs = 1_800_000, signal = null } = {}) {
+    const cleanRunId = String(runId || "").trim();
+    const initialRun = this.workflowStore.getRun(cleanRunId);
+    if (!initialRun) {
+      return {
+        found: false,
+        run: null,
+        timedOut: false,
+        aborted: false,
+      };
+    }
+    if (signal?.aborted) {
+      return {
+        found: true,
+        run: initialRun,
+        timedOut: false,
+        aborted: true,
+      };
+    }
+    if (this.isRunSettled(cleanRunId, initialRun)) {
+      return {
+        found: true,
+        run: initialRun,
+        timedOut: false,
+        aborted: false,
+      };
+    }
+
+    const ms =
+      timeoutMs !== undefined && timeoutMs !== null && Number.isFinite(Number(timeoutMs))
+        ? Math.max(0, Number(timeoutMs))
+        : 1_800_000;
+    if (ms === 0) {
+      return {
+        found: true,
+        run: initialRun,
+        timedOut: true,
+        aborted: false,
+      };
+    }
+
+    return new Promise((resolve) => {
+      let settled = false;
+      let timer = null;
+
+      const cleanup = () => {
+        if (timer) {
+          clearTimeout(timer);
+          timer = null;
+        }
+        const set = this.waiters.get(cleanRunId);
+        if (set) {
+          set.delete(onNotify);
+          if (set.size === 0) this.waiters.delete(cleanRunId);
+        }
+        if (signal && typeof signal.removeEventListener === "function") {
+          signal.removeEventListener("abort", onAbort);
+        }
+      };
+
+      const finish = ({ timedOut = false, aborted = false } = {}) => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        const latest = this.workflowStore.getRun(cleanRunId);
+        resolve({
+          found: Boolean(latest),
+          run: latest || null,
+          timedOut,
+          aborted,
+        });
+      };
+
+      const onNotify = () => {
+        const latest = this.workflowStore.getRun(cleanRunId);
+        if (!latest || this.isRunSettled(cleanRunId, latest)) {
+          finish({ timedOut: false, aborted: false });
+        }
+      };
+
+      const onAbort = () => {
+        finish({ timedOut: false, aborted: true });
+      };
+
+      timer = setTimeout(() => {
+        const latest = this.workflowStore.getRun(cleanRunId);
+        const done = !latest || this.isRunSettled(cleanRunId, latest);
+        finish({ timedOut: !done, aborted: false });
+      }, ms);
+      if (typeof timer.unref === "function") {
+        timer.unref();
+      }
+
+      if (!this.waiters.has(cleanRunId)) {
+        this.waiters.set(cleanRunId, new Set());
+      }
+      this.waiters.get(cleanRunId).add(onNotify);
+      if (signal && typeof signal.addEventListener === "function") {
+        signal.addEventListener("abort", onAbort, { once: true });
+      }
+      if (signal?.aborted) {
+        onAbort();
+      } else {
+        onNotify();
+      }
+    });
+  }
+
   async waitForRun(runId, timeoutOrOptions = 50000) {
     const initialRun = this.workflowStore.getRun(runId);
     if (!initialRun) {
@@ -3950,6 +4068,10 @@ export class FlowWorkflowRunner {
         });
       }
       this._notifyWaiters(runId);
+    }
+
+    for (const waitingRunId of [...this.waiters.keys()]) {
+      this._notifyWaiters(waitingRunId);
     }
 
     await Promise.allSettled(entries.map(([, entry]) => entry.promise));

@@ -4,6 +4,7 @@ import fs from "node:fs";
 import http from "node:http";
 import os from "node:os";
 import path from "node:path";
+import { spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
 
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
@@ -1155,4 +1156,181 @@ test("MCP server: mcp_config.json registers colab-mcp and flow_configure_remote_
   });
   assert.equal(badColabRes.isError, true);
   assert.equal(badColabRes.structuredContent.code, "INVALID_ARGUMENT");
+});
+
+test("MCP flow_run_workflow returns waitUrl & waitCommand on timedOutWhileWaiting and wakes instantly via --wait-url", async (t) => {
+  const dataDir = makeTempDir("gf-mcp-waitcmd-");
+  const secretToken = "tok_mcp_wait_secret_7766";
+  let shouldFailJob = false;
+
+  const mockWorker = http.createServer((req, res) => {
+    if (req.headers.authorization !== `Bearer ${secretToken}`) {
+      res.writeHead(401, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ detail: "Unauthorized" }));
+      return;
+    }
+    if (req.method === "GET" && req.url === "/v1/health") {
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(
+        JSON.stringify({
+          ok: true,
+          gpuName: "NVIDIA L4",
+          vramTotalGb: 24,
+          vramFreeGb: 22,
+          capabilities: ["bgm_gen"],
+          idleTimeoutSec: 900,
+          idleRemainingSec: 890,
+        })
+      );
+      return;
+    }
+    if (req.method === "POST" && req.url === "/v1/jobs") {
+      req.resume();
+      req.on("end", () => {
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ jobId: "rjob_wait_1", status: "queued" }));
+      });
+      return;
+    }
+    if (req.method === "GET" && req.url === "/v1/jobs/rjob_wait_1") {
+      res.writeHead(200, { "Content-Type": "application/json" });
+      if (shouldFailJob) {
+        res.end(
+          JSON.stringify({
+            jobId: "rjob_wait_1",
+            status: "failed",
+            error: `Mock GPU OOM (leaked=${secretToken})`,
+            runtimeSec: 1.2,
+          })
+        );
+      } else {
+        res.end(
+          JSON.stringify({
+            jobId: "rjob_wait_1",
+            status: "running",
+            progress: 15,
+            message: "Generating audio...",
+            runtimeSec: 0.4,
+          })
+        );
+      }
+      return;
+    }
+    if (req.method === "POST" && req.url === "/v1/jobs/rjob_wait_1/cancel") {
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ ok: true, cancelled: true }));
+      return;
+    }
+    res.writeHead(404);
+    res.end();
+  });
+
+  await new Promise((resolve) => mockWorker.listen(0, "127.0.0.1", resolve));
+  const workerUrl = `http://127.0.0.1:${mockWorker.address().port}`;
+
+  const client = new Client({ name: "waitcmd-test-client", version: "1.0.0" });
+  const transport = new StdioClientTransport({
+    command: process.execPath,
+    args: [SERVER_PATH, `--data-dir=${dataDir}`],
+    cwd: PLUGIN_ROOT,
+    stderr: "pipe",
+  });
+
+  t.after(async () => {
+    await client.close().catch(() => {});
+    await transport.close().catch(() => {});
+    await new Promise((resolve) => mockWorker.close(resolve));
+    fs.rmSync(dataDir, { recursive: true, force: true });
+  });
+
+  await client.connect(transport);
+
+  // Configure remote worker
+  const cfgRes = await client.callTool({
+    name: "flow_configure_remote_worker",
+    arguments: { url: workerUrl, token: secretToken, verify: true },
+  });
+  assert.equal(cfgRes.isError, undefined);
+  assert.equal(cfgRes.structuredContent.connected, true);
+
+  // Save simple bgm_gen workflow
+  const saveRes = await client.callTool({
+    name: "flow_save_workflow",
+    arguments: {
+      name: "TimedOut WaitCommand Flow",
+      nodes: [
+        {
+          id: "bgm1",
+          type: "bgm_gen",
+          position: { x: 0, y: 0 },
+          data: { config: { prompt: "upbeat chiptune", durationSec: 5 } },
+        },
+        {
+          id: "out1",
+          type: "output",
+          position: { x: 260, y: 0 },
+          data: { config: { label: "Audio Out" } },
+        },
+      ],
+      edges: [
+        { id: "e_bgm_out", source: "bgm1", sourceHandle: "audio", target: "out1", targetHandle: "media" },
+      ],
+    },
+  });
+  assert.equal(saveRes.isError, undefined);
+  const wfId = saveRes.structuredContent.workflow.id;
+
+  // Run with short waitTimeoutMs so it returns timedOutWhileWaiting: true with waitUrl & waitCommand
+  const runRes = await client.callTool({
+    name: "flow_run_workflow",
+    arguments: { workflowId: wfId, wait: true, waitTimeoutMs: 120 },
+  });
+  assert.equal(runRes.isError, undefined);
+  assert.equal(runRes.structuredContent.ok, true);
+  assert.equal(runRes.structuredContent.timedOutWhileWaiting, true);
+  const { waitUrl, waitCommand, hint, run } = runRes.structuredContent;
+  assert.match(waitUrl, /^http:\/\/127\.0\.0\.1:\d+\/__workflow_wait\/.+?\?token=[a-f0-9]{64}$/);
+  assert.ok(waitCommand.includes("--wait-url"), "waitCommand must invoke --wait-url");
+  assert.ok(waitCommand.includes(waitUrl), "waitCommand must include waitUrl");
+  assert.ok(!waitCommand.includes("\\"), "waitCommand script path must use forward slashes");
+  assert.ok(typeof hint === "string" && hint.includes("waitCommand"));
+  assert.ok(runRes.content[0].text.includes(waitCommand), "Text content must include waitCommand");
+  assert.ok(runRes.content[0].text.includes(waitUrl), "Text content must include waitUrl");
+
+  // Spawn real `--wait-url` child process against the live MCP server and trigger failure shortly after
+  const cliPromise = new Promise((resolve) => {
+    const child = spawn(process.execPath, [SERVER_PATH, "--wait-url", waitUrl], {
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+    const out = [];
+    const err = [];
+    child.stdout.on("data", (d) => out.push(d));
+    child.stderr.on("data", (d) => err.push(d));
+    child.on("close", (code) => {
+      resolve({
+        code,
+        stdout: Buffer.concat(out).toString("utf8"),
+        stderr: Buffer.concat(err).toString("utf8"),
+      });
+    });
+  });
+
+  setTimeout(() => {
+    shouldFailJob = true;
+  }, 150);
+
+  const cliRes = await cliPromise;
+  assert.equal(cliRes.code, 0, `Expected --wait-url CLI exit 0, stderr=${cliRes.stderr}`);
+  const summary = JSON.parse(cliRes.stdout.trim());
+  assert.equal(summary.ok, true);
+  assert.equal(summary.runId, run.id);
+  assert.equal(summary.workflowId, wfId);
+  assert.equal(summary.status, "failed");
+  assert.equal(summary.failedNodeId, "bgm1");
+  assert.match(summary.error || "", /Mock GPU OOM/);
+  assert.equal(
+    cliRes.stdout.includes(secretToken),
+    false,
+    "Remote worker bearer token must be redacted from --wait-url stdout"
+  );
 });

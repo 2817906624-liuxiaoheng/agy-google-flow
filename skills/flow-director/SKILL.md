@@ -163,7 +163,7 @@ non_diegetic_music:
      - 先运行 Cell 1 核对 `[Runtime GPU]`：若目标卡无货或被 Colab 降级为 T4（`< 20 GB`，MiniMax-H3 不支持）或 CPU，直接调用 `open_colab_browser_connection({ gpu_type: nextGpu, force_reconnect: true })` 切换下一档——默认 `release_current_runtime: true` 会在切卡前自动执行 `google.colab.runtime.unassign()` 释放旧运行时，防止并发卡上限与空烧 CU。
      - 耗时 Cell（Cell 2 装环境、Cell 4 常驻启动）务必使用 `run_code_cell_async`（Cell 4 传 `watchOutputPattern: "trycloudflare\\.com[\\s\\S]*Bearer Token"`）；返回 `status: "running"` 时用 `run_command` 后台运行 `waitCommand`（`WaitMsBeforeAsync: 500`）并结束本轮等待自动唤醒，**禁止 sleep 轮询**。
    - 获取 Worker URL 与 Bearer Token 后，调用 `flow_configure_remote_worker({ url, token, releaseAfterRun: true })`（**严禁在任何回复或日志中输出 Token**），再调 `flow_resume_workflow_run({ runId, wait: true })` 续跑。
-   - 若 `timedOutWhileWaiting: true`，轮询 `flow_get_workflow_run({ runId })` 直至完成；完工后核实运行时已自动释放，若仍在线则主动调用 `flow_shutdown_remote_worker({})`。
+   - 若 `flow_run_workflow` 或 `flow_resume_workflow_run` 返回 `timedOutWhileWaiting: true` 且附带 `waitCommand`，**立即用 `run_command` 后台执行 `waitCommand`（`WaitMsBeforeAsync: 500`）并立即结束本轮**，系统会在工作流完成、暂停或任意节点报错时 `< 1 秒` 即时唤醒（**严禁使用 `schedule` 盲等定时器**，防止早早报错后 Colab GPU 空烧 CU）；仅当无 `waitCommand` 时才回退轮询 `flow_get_workflow_run({ runId })`。完工后核实运行时已自动释放，若仍在线则主动调用 `flow_shutdown_remote_worker({})`。
 
 ### Stage 5：逐帧验收 + 粗剪抽卡 → 锁种精渲两阶段闭环
 1. **成片回显与多维质检**：

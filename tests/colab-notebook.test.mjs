@@ -2003,3 +2003,162 @@ print("CELL3_BGM_OK")
     assert.deepEqual(variantNb.cells, nb.cells, `${file} cells drifted from google_flow_worker.ipynb`);
   }
 });
+
+test("bgm_gen + video_upscale + minimax_h3 dependency collision guards: --no-deps legacy upscalers, PIL/numpy pruning, AutoImageProcessor/AutoencoderOobleck checks, post-prune shim ordering, and 4-variant sync", () => {
+  const { nb } = loadNotebook();
+  const cell2 = nb.cells.find((c) => c.id === "cell-2-setup");
+  assert.ok(cell2, "cell-2-setup missing");
+  const cell2Src = getCellSource(cell2);
+
+  // 1. video_upscale optional legacy packages (facexlib, gfpgan, realesrgan) + spandrel/basicsr must use --no-deps
+  assert.ok(
+    cell2Src.includes('pip_install(["facexlib", "gfpgan", "realesrgan"], extra_args=["--no-deps"], required=False, capability="video_upscale")'),
+    "facexlib, gfpgan, realesrgan must always be installed with extra_args=['--no-deps']"
+  );
+  assert.ok(
+    cell2Src.includes('pip_install(["spandrel"], extra_args=["--no-deps"], required=False, capability="video_upscale")') &&
+      cell2Src.includes('pip_install(["basicsr-fixed"], extra_args=["--no-deps"], required=False, capability="video_upscale")') &&
+      cell2Src.includes('pip_install(["basicsr>=1.4.2"], extra_args=["--no-deps"], required=False, capability="video_upscale")'),
+    "spandrel and basicsr installs in video_upscale must pass extra_args=['--no-deps'] to avoid pulling conflicting torch/torchvision/Pillow/numpy"
+  );
+  // ENV_DEP_MANIFEST["video_upscale"] bumped with --no-deps markers so broken cached EnvCache tarballs never collide
+  const upscaleManifestMatch = cell2Src.match(/"video_upscale"\s*:\s*\[[^\]]+\]/);
+  assert.ok(upscaleManifestMatch, 'ENV_DEP_MANIFEST["video_upscale"] entry missing');
+  for (const marker of ["spandrel(--no-deps)", "basicsr-fixed(--no-deps)", "facexlib(--no-deps)", "gfpgan(--no-deps)", "realesrgan(--no-deps)"]) {
+    assert.ok(
+      upscaleManifestMatch[0].includes(marker),
+      `ENV_DEP_MANIFEST["video_upscale"] must include ${marker} to invalidate old EnvCache keys`
+    );
+  }
+
+  // 2. bgm_gen EnvCache hit validation AND # 5.8 post-install guard must verify AutoImageProcessor + AutoencoderOobleck
+  const envCacheBlockMatch = cell2Src.match(/if DRIVE_ENV_ARCHIVE\.is_file\(\)[\s\S]*?except Exception as _exc:/);
+  assert.ok(envCacheBlockMatch, "EnvCache hit validation block missing");
+  assert.ok(
+    envCacheBlockMatch[0].includes("from transformers import AutoImageProcessor") &&
+      envCacheBlockMatch[0].includes("from diffusers.models.autoencoders.autoencoder_oobleck import AutoencoderOobleck"),
+    "bgm_gen EnvCache hit validation must explicitly import AutoImageProcessor and AutoencoderOobleck"
+  );
+
+  const guard58Match = cell2Src.match(/# 5\.8 bgm_gen[\s\S]*?# 5\.9 video_upscale/);
+  assert.ok(guard58Match, "# 5.8 bgm_gen post-install guard block missing");
+  assert.ok(
+    guard58Match[0].includes("_prune_conflicting_target_packages(PIP_TARGET_DIR)") &&
+      guard58Match[0].includes("from transformers import AutoImageProcessor") &&
+      guard58Match[0].includes("from diffusers.models.autoencoders.autoencoder_oobleck import AutoencoderOobleck") &&
+      guard58Match[0].includes("_ENV_CACHE_SAVE_OK = False"),
+    "# 5.8 guard must prune PIP_TARGET_DIR, verify AutoImageProcessor + AutoencoderOobleck, and block EnvCache write on failure"
+  );
+
+  // 3. apply_basicsr_torchvision_shim() must NOT be called before _prune_conflicting_target_packages (or inside section 5 video_upscale install)
+  const videoUpscaleInstallMatch = cell2Src.match(/if "video_upscale" in ACTIVE_CAPABILITIES:\s*\n\s*print\("\[Install\][\s\S]*?if "motion_transfer" in ACTIVE_CAPABILITIES:/);
+  assert.ok(videoUpscaleInstallMatch, "Section 5 video_upscale install block missing");
+  assert.equal(
+    videoUpscaleInstallMatch[0].includes("apply_basicsr_torchvision_shim()"),
+    false,
+    "apply_basicsr_torchvision_shim() must NOT be called inside section 5 video_upscale install before pruning"
+  );
+  const firstPruneCallIdx = cell2Src.indexOf("_prune_conflicting_target_packages(PIP_TARGET_DIR)");
+  const guard58Idx = cell2Src.indexOf("# 5.8 bgm_gen");
+  const shimCallMatches = [...cell2Src.matchAll(/^\s*apply_basicsr_torchvision_shim\(\)/gm)];
+  assert.ok(shimCallMatches.length === 1, `Expected exactly 1 top-level call to apply_basicsr_torchvision_shim() in Cell 2, found ${shimCallMatches.length}`);
+  const shimCallIdx = shimCallMatches[0].index;
+  assert.ok(
+    firstPruneCallIdx > 0 && shimCallIdx > firstPruneCallIdx && shimCallIdx > guard58Idx,
+    "apply_basicsr_torchvision_shim() in Cell 2 must only run AFTER _prune_conflicting_target_packages(PIP_TARGET_DIR) and # 5.8"
+  );
+
+  // 4. AST-extracted real Python behavior test: _prune_conflicting_target_packages prunes PIL/pillow/numpy + torch/torchvision/torchaudio/triton/nvidia* while preserving third-party packages
+  const pruneCollisionPy = `
+import ast, re, shutil, sys, tempfile
+from pathlib import Path
+
+src = sys.stdin.read()
+tree = ast.parse(src)
+ns = {"Path": Path, "re": re, "shutil": shutil}
+for node in tree.body:
+    if isinstance(node, ast.FunctionDef) and node.name == "_prune_conflicting_target_packages":
+        mod = ast.Module(body=[node], type_ignores=[])
+        exec(compile(mod, "<cell2_prune_collision>", "exec"), ns)
+
+prune_fn = ns["_prune_conflicting_target_packages"]
+
+must_delete = [
+    "torch",
+    "torch-2.16.0.dist-info",
+    "torch.libs",
+    "torchvision",
+    "torchvision-0.29.2.dist-info",
+    "torchaudio",
+    "torchaudio-2.10.0.dist-info",
+    "triton",
+    "triton-3.2.0.dist-info",
+    "functorch",
+    "torchgen",
+    "nvidia",
+    "nvidia_cudnn_cu12-9.5.0.dist-info",
+    "PIL",
+    "pillow-13.0.0.dist-info",
+    "Pillow-12.1.0.dist-info",
+    "pillow.libs",
+    "numpy",
+    "numpy-2.6.0.dist-info",
+    "numpy.libs",
+]
+must_keep = [
+    "torch_einops_utils",
+    "torch_einops_utils-0.1.42.dist-info",
+    "torch-einops-utils-0.1.42.dist-info",
+    "torchsde",
+    "torchsde-0.2.6.dist-info",
+    "torchao",
+    "pillow_heif",
+    "pillow_heif-0.18.0.dist-info",
+    "numpydoc",
+    "spandrel",
+    "transformers",
+    "diffusers",
+]
+
+with tempfile.TemporaryDirectory() as td:
+    root = Path(td)
+    for name in must_delete + must_keep:
+        d = root / name
+        d.mkdir(parents=True, exist_ok=True)
+        (d / "__init__.py").write_text("# stub\\n", encoding="utf-8")
+
+    prune_fn(root)
+
+    for name in must_delete:
+        assert not (root / name).exists(), f"Conflicting overlay package should have been pruned: {name}"
+    for name in must_keep:
+        assert (root / name).is_dir(), f"Non-conflicting package must NOT be pruned: {name}"
+
+print("PRUNE_COLLISION_OK")
+`;
+  let pruneOut = "";
+  let pruneErr = null;
+  for (const pyBin of ["python3", "python"]) {
+    try {
+      pruneOut = execFileSync(pyBin, ["-c", pruneCollisionPy], { input: cell2Src, encoding: "utf8" }).trim();
+      pruneErr = null;
+      break;
+    } catch (err) {
+      pruneErr = err;
+    }
+  }
+  if (pruneErr) throw pruneErr;
+  assert.ok(pruneOut.endsWith("PRUNE_COLLISION_OK"), `Unexpected prune test output: ${pruneOut}`);
+
+  // 5. All 4 GPU notebook variants must match byte-for-byte in cells
+  const colabDir = path.dirname(NOTEBOOK_PATH);
+  for (const { file, gpuType } of [
+    { file: "google_flow_worker_g4.ipynb", gpuType: "G4" },
+    { file: "google_flow_worker_a100.ipynb", gpuType: "A100" },
+    { file: "google_flow_worker_t4.ipynb", gpuType: "T4" },
+  ]) {
+    const variantNb = JSON.parse(fs.readFileSync(path.join(colabDir, file), "utf8"));
+    assert.equal(variantNb.metadata?.colab?.gpuType, gpuType);
+    assert.deepEqual(variantNb.cells, nb.cells, `${file} cells drifted from google_flow_worker.ipynb`);
+  }
+});

@@ -1,4 +1,5 @@
 import fs from "node:fs";
+import http from "node:http";
 import path from "node:path";
 import os from "node:os";
 import { fileURLToPath } from "node:url";
@@ -26,8 +27,116 @@ import {
   validateRemoteWorkerUrl,
 } from "./remote-worker.mjs";
 
-const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
 const PLUGIN_ROOT = path.resolve(__dirname, "..");
+const WAIT_CLI_TIMEOUT_MS = 35 * 60 * 1000;
+
+function extractWaitUrlArg(argv) {
+  for (let i = 0; i < argv.length; i++) {
+    const arg = argv[i];
+    if (arg === "--wait-url") {
+      return { found: true, url: argv[i + 1] ?? "" };
+    }
+    if (arg.startsWith("--wait-url=")) {
+      return { found: true, url: arg.slice("--wait-url=".length) };
+    }
+  }
+  return { found: false, url: "" };
+}
+
+function buildWorkflowWaitCommand(waitUrl, scriptPath = __filename) {
+  const safeScript = String(scriptPath).replace(/\\/g, "/");
+  return `node "${safeScript}" --wait-url "${waitUrl}"`;
+}
+
+function writeAndExit(stream, text, code) {
+  const payload = text.endsWith("\n") ? text : `${text}\n`;
+  return new Promise((resolve) => {
+    let exited = false;
+    const done = () => {
+      if (exited) return;
+      exited = true;
+      resolve();
+      process.exit(code);
+    };
+    try {
+      stream.write(payload, "utf8", done);
+    } catch {
+      done();
+    }
+  });
+}
+
+async function runWorkflowWaitCli(rawUrl) {
+  let parsed;
+  try {
+    parsed = new URL(String(rawUrl || "").trim());
+  } catch {
+    await writeAndExit(process.stderr, JSON.stringify({ ok: false, error: "Invalid wait URL" }), 2);
+    return;
+  }
+  const host = parsed.hostname.toLowerCase();
+  if (
+    parsed.protocol !== "http:" ||
+    (host !== "127.0.0.1" && host !== "localhost") ||
+    !parsed.pathname.startsWith("/__workflow_wait/")
+  ) {
+    await writeAndExit(
+      process.stderr,
+      JSON.stringify({
+        ok: false,
+        error: "Wait URL must target http://127.0.0.1 or http://localhost /__workflow_wait/ endpoint",
+      }),
+      2
+    );
+    return;
+  }
+
+  let body;
+  try {
+    body = await new Promise((resolve, reject) => {
+      const req = http.get(parsed, (res) => {
+        const chunks = [];
+        res.on("error", reject);
+        res.on("data", (chunk) => chunks.push(chunk));
+        res.on("end", () => {
+          resolve({
+            statusCode: res.statusCode || 0,
+            text: Buffer.concat(chunks).toString("utf8"),
+          });
+        });
+      });
+      req.setTimeout(WAIT_CLI_TIMEOUT_MS, () => {
+        req.destroy(new Error("Workflow wait request timed out after 35 minutes"));
+      });
+      req.on("error", reject);
+    });
+  } catch (err) {
+    await writeAndExit(
+      process.stderr,
+      JSON.stringify({ ok: false, error: err?.message || String(err) }),
+      1
+    );
+    return;
+  }
+
+  if (body.statusCode !== 200) {
+    const errText =
+      body.text && body.text.trim()
+        ? body.text
+        : JSON.stringify({ ok: false, error: `HTTP ${body.statusCode}` });
+    await writeAndExit(process.stderr, errText, 1);
+    return;
+  }
+
+  await writeAndExit(process.stdout, body.text, 0);
+}
+
+const waitCliArg = extractWaitUrlArg(process.argv.slice(2));
+if (waitCliArg.found) {
+  await runWorkflowWaitCli(waitCliArg.url);
+}
 const PLUGIN_VERSION = (() => {
   try {
     const manifest = JSON.parse(fs.readFileSync(path.join(PLUGIN_ROOT, "plugin.json"), "utf8"));
@@ -110,6 +219,8 @@ const workflowRunner = new FlowWorkflowRunner({
 });
 const mediaServer = new LocalMediaServer({
   store,
+  workflowRunner,
+  workflowStore,
   allowPathCheck: (p) => workflowStore.isRecordedWorkflowMedia(p),
 });
 try {
@@ -1641,16 +1752,32 @@ async function awaitWorkflowRunResponse(initialRun, { wait, waitTimeoutMs } = {}
   const run = waitRes.run;
 
   if (waitRes.timedOutWhileWaiting) {
+    const activeRunId = run?.id || initialRun.id;
+    const waitUrl = mediaServer.buildWorkflowWaitUrl(activeRunId);
+    const waitCommand = waitUrl ? buildWorkflowWaitCommand(waitUrl) : null;
+    const hint = waitCommand
+      ? "请用 run_command 后台执行 waitCommand（WaitMsBeforeAsync: 500）并立即结束本轮等待系统自动唤醒，工作流完成、暂停或任意节点报错将在 1 秒内即时回调，无需定时轮询。"
+      : `请调用 flow_get_workflow_run({ runId: "${activeRunId}" }) 继续轮询。`;
+    const text = waitCommand
+      ? [
+          `工作流运行 ${activeRunId} 仍在后台执行中（状态：${run?.status || "running"}）。`,
+          hint,
+          `waitCommand: ${waitCommand}`,
+          `waitUrl: ${waitUrl}`,
+        ].join("\n")
+      : `工作流运行 ${activeRunId} 仍在后台执行中（状态：${run?.status || "running"}）。${hint}`;
     return {
       content: [
         {
           type: "text",
-          text: `工作流运行 ${run?.id || initialRun.id} 仍在后台执行中（状态：${run?.status || "running"}）。请调用 flow_get_workflow_run({ runId: "${run?.id || initialRun.id}" }) 继续轮询。`,
+          text,
         },
       ],
       structuredContent: {
         ok: true,
         timedOutWhileWaiting: true,
+        ...(waitUrl ? { waitUrl, waitCommand } : {}),
+        hint,
         run,
       },
     };
