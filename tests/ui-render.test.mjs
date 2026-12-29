@@ -1122,6 +1122,12 @@ test("Google Flow Studio UI acceptance suite (static CSP, multi-viewport, themes
     await frame.locator("#btn-close-popover").click();
     await frame.locator("#prompt-input").fill("山谷晨雾延时摄影");
     await frame.locator("#btn-generate").click();
+    assert.equal(
+      await frame.locator("#active-queue-section").count(),
+      0,
+      "Active queue list must NOT appear under the All Works gallery tab"
+    );
+    await frame.locator("#sidebar-filter-queue").click();
     await frame.locator("#active-queue-section").waitFor({ state: "visible" });
 
     const callsA = await page.evaluate(() => window.__mcpCalls);
@@ -1221,6 +1227,14 @@ test("Google Flow Studio UI acceptance suite (static CSP, multi-viewport, themes
     const frame = page.frameLocator("#studio-frame");
     const frameHandle = await page.$("#studio-frame");
     const contentFrame = await frameHandle.contentFrame();
+
+    // Active queue must NOT appear on All / Image / Video gallery tabs; only under Queue tab
+    assert.equal(await frame.locator("#active-queue-section").count(), 0, "All tab must not render #active-queue-section");
+    await frame.locator("#sidebar-filter-image").click();
+    assert.equal(await frame.locator("#active-queue-section").count(), 0, "Image tab must not render #active-queue-section");
+    await frame.locator("#sidebar-filter-video").click();
+    assert.equal(await frame.locator("#active-queue-section").count(), 0, "Video tab must not render #active-queue-section");
+    await frame.locator("#sidebar-filter-queue").click();
 
     await frame.locator("#active-queue-section").waitFor({ state: "visible" });
     await frame.locator("#active-queue-section").getByText("55%").waitFor({ state: "visible" });
@@ -1798,11 +1812,13 @@ test("Google Flow Studio UI acceptance suite (static CSP, multi-viewport, themes
       const frameHandle = await page.$("#studio-frame");
       const contentFrame = await frameHandle.contentFrame();
 
-      await frame.locator("#active-queue-section").getByText("50%", { exact: true }).waitFor({ state: "visible" });
+      // Active queue must stay scoped to Queue tab even while polling runs in background on All tab
+      assert.equal(await frame.locator("#active-queue-section").count(), 0);
       // Verify Flow-style hover pill exposes download button on hover and poll tick progresses cleanly
       await frame.locator("[data-media-path='/tmp/flow-outputs/poll_img.png']").hover();
       await frame.locator("[data-download-media='/tmp/flow-outputs/poll_img.png']").waitFor({ state: "visible" });
-      await frame.locator("#active-queue-section").getByText("70%", { exact: true }).waitFor({ state: "visible", timeout: 4500 });
+      await page.waitForTimeout(2300);
+      assert.ok(pollTick >= 2, `Expected background polling to tick while on gallery tab (got ${pollTick})`);
 
       // Open video lightbox via Flow hover caption (async 600ms video preview), immediately focus #lightbox-save-copy-input
       await frame.locator("[data-media-path='/tmp/flow-outputs/poll_vid.mp4']").hover();
@@ -1812,8 +1828,10 @@ test("Google Flow Studio UI acceptance suite (static CSP, multi-viewport, themes
       await frame.locator("#lightbox-save-copy-input").fill("/tmp/my-vid-copy.mp4");
 
       // Wait for async video preview to resolve AND another poll tick
+      const tickBeforeLightboxWait = pollTick;
       await frame.locator("#lightbox-stage video").waitFor({ state: "visible", timeout: 4000 });
-      await frame.locator("#active-queue-section").getByText("90%", { exact: true }).waitFor({ state: "visible", timeout: 4500 });
+      await page.waitForTimeout(2300);
+      assert.ok(pollTick > tickBeforeLightboxWait, "Polling must continue while lightbox is open");
 
       const lightboxSaveState = await contentFrame.evaluate(() => ({
         activeId: document.activeElement?.id || "",
@@ -1821,6 +1839,11 @@ test("Google Flow Studio UI acceptance suite (static CSP, multi-viewport, themes
       }));
       assert.equal(lightboxSaveState.activeId, "lightbox-save-copy-input", "Async video preview + 2s poll must preserve #lightbox-save-copy-input focus");
       assert.equal(lightboxSaveState.val, "/tmp/my-vid-copy.mp4", "Async video preview + 2s poll must preserve #lightbox-save-copy-input value");
+
+      // Close lightbox and verify Queue tab displays live active task progress
+      await page.keyboard.press("Escape");
+      await frame.locator("#sidebar-filter-queue").click();
+      await frame.locator("#active-queue-section").waitFor({ state: "visible" });
 
       assert.deepEqual(errors, []);
       await context.close();
@@ -1861,6 +1884,8 @@ test("Google Flow Studio UI acceptance suite (static CSP, multi-viewport, themes
 
       await page.evaluate(() => window.__mountStudio());
       const frame = page.frameLocator("#studio-frame");
+      assert.equal(await frame.locator("#active-queue-section").count(), 0);
+      await frame.locator("#sidebar-filter-queue").click();
       await frame.locator(".badge-accent").first().waitFor({ state: "visible" });
       const frameHandle = await page.$("#studio-frame");
       const contentFrame = await frameHandle.contentFrame();
@@ -1982,6 +2007,8 @@ test("Google Flow Studio UI acceptance suite (static CSP, multi-viewport, themes
 
       await frame.locator(".sidebar-label").waitFor({ state: "visible" });
       await frame.locator(".gallery-card").first().waitFor({ state: "visible" });
+      assert.equal(await frame.locator("#active-queue-section").count(), 0);
+      await frame.locator("#sidebar-filter-queue").click();
       await frame.locator("#active-queue-section .badge-accent").first().waitFor({ state: "visible" });
       assert.equal(await frame.locator("#btn-refresh-state").count(), 0, "Redundant topbar refresh button should be removed");
 
@@ -2742,7 +2769,7 @@ test("Google Flow Studio UI acceptance suite (static CSP, multi-viewport, themes
           "#studio-sidebar",
           ".sidebar-label",
           ".sidebar-meta-title",
-          ".gallery-card",
+          ".job-card",
           ".credits-pill",
           ".badge-accent",
           ".btn-tinted",
@@ -2797,6 +2824,8 @@ test("Google Flow Studio UI acceptance suite (static CSP, multi-viewport, themes
 
     const frame = page.frameLocator("#studio-frame");
     await frame.locator("img[alt='theme_guard_1.png']").waitFor({ state: "visible" });
+    await frame.locator("#sidebar-filter-queue").click();
+    await frame.locator("#active-queue-section .badge-accent").first().waitFor({ state: "visible" });
     const frameHandle = await page.$("#studio-frame");
     const contentFrame = await frameHandle.contentFrame();
 
@@ -2855,6 +2884,8 @@ test("Google Flow Studio UI acceptance suite (static CSP, multi-viewport, themes
 
     const frame2 = pageReloaded.frameLocator("#studio-frame");
     await frame2.locator("img[alt='theme_guard_1.png']").waitFor({ state: "visible" });
+    await frame2.locator("#sidebar-filter-queue").click();
+    await frame2.locator("#active-queue-section .badge-accent").first().waitFor({ state: "visible" });
     const frameHandle2 = await pageReloaded.$("#studio-frame");
     const contentFrame2 = await frameHandle2.contentFrame();
 

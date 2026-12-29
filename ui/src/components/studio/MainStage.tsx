@@ -104,10 +104,15 @@ export const MainStage: React.FC<MainStageProps> = ({
   );
 
   const visibleActiveJobs = React.useMemo(
+    () => (activeFilter === "queue" ? allActiveJobs : []),
+    [allActiveJobs, activeFilter]
+  );
+
+  const hasActiveJobsForFilter = React.useMemo(
     () =>
       activeFilter === "image" || activeFilter === "video"
-        ? allActiveJobs.filter((j) => j.mode === activeFilter)
-        : allActiveJobs,
+        ? allActiveJobs.some((j) => j.mode === activeFilter)
+        : allActiveJobs.length > 0,
     [allActiveJobs, activeFilter]
   );
 
@@ -413,7 +418,7 @@ export const MainStage: React.FC<MainStageProps> = ({
           )
         ) : galleryItems.length === 0 ? (
           <div className="empty-state">
-            {visibleActiveJobs.length > 0 ? t("emptyGalleryRunning") : t("emptyGalleryIdle")}
+            {hasActiveJobsForFilter ? t("emptyGalleryRunning") : t("emptyGalleryIdle")}
           </div>
         ) : (
           <div className="gallery-grid">

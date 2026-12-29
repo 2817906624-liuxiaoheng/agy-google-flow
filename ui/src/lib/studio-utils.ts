@@ -493,13 +493,21 @@ export function resolveActiveFilterForFocusJob(
   if (!focusJobId) return currentFilter;
   const job = (jobs || []).find((j) => j.id === focusJobId);
   if (!job) return currentFilter;
+  const isQueueOnlyJob =
+    job.status === "queued" ||
+    job.status === "running" ||
+    ((job.status === "failed" || job.status === "cancelled") &&
+      (!Array.isArray(job.outputs) || job.outputs.length === 0));
+  if (isQueueOnlyJob) {
+    return "queue";
+  }
   if (currentFilter === "image" && !jobMatchesMode(job, "image")) {
     return "all";
   }
   if (currentFilter === "video" && !jobMatchesMode(job, "video")) {
     return "all";
   }
-  if (currentFilter === "queue" && job.status !== "queued" && job.status !== "running") {
+  if (currentFilter === "queue") {
     return "all";
   }
   return currentFilter;
