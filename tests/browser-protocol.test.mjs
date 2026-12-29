@@ -37,11 +37,14 @@ import {
   DRAWER_ASSET_POLL_TIMEOUT_MS,
   DRAWER_MAX_REFRESHES,
   DRAWER_REFRESH_AFTER_MS,
+  DRAWER_STALE_REFRESH_AFTER_MS,
   PROMPT_CHIP_SELECTOR,
   UPLOAD_RPC_WAIT_TIMEOUT_MS,
   bindPickedAssetToPrompt,
   classifyPublicError,
+  extractConfirmedUploadIdentity,
   formatReferenceBindDiagnostic,
+  identifyImagesFromGallery,
   inspectBatchExecuteSubmitCandidate,
   pickUploadedAssetCandidate,
   pollUploadedAssetCandidate,
@@ -1994,5 +1997,309 @@ test("pollUploadedAssetCandidate triggers drawer refresh after refreshAfterMs to
     assert.equal(res.picked, null);
     assert.equal(res.polls, 2, "Must stop immediately once signal.aborted becomes true");
     assert.equal(refreshCalls, 0);
+  }
+});
+
+test("verified image references reject a highlighted old output and require upload identity in the prompt", () => {
+  const oldOutput = {
+    index: 0,
+    isActive: true,
+    normalizedKey: "https://flow.google.com/asb/previous-generation",
+    mediaIds: ["11111111-1111-4111-8111-111111111111"],
+  };
+  const newUpload = {
+    index: 1,
+    isActive: false,
+    normalizedKey: "https://flow.google.com/asb/uploaded-reference",
+    mediaIds: ["22222222-2222-4222-8222-222222222222"],
+  };
+  const identity = { requireUploadMatch: true, uploadedMediaIds: newUpload.mediaIds };
+  const drawerOptions = {
+    ...identity,
+    beforeAssetKeys: new Set([oldOutput.normalizedKey]),
+    hasPreUploadSnapshot: true,
+    uploadSucceeded: true,
+    allowDedupFallback: true,
+  };
+  assert.equal(pickUploadedAssetCandidate([oldOutput], drawerOptions), null);
+  assert.equal(pickUploadedAssetCandidate([oldOutput, newUpload], drawerOptions)?.index, 1);
+  assert.equal(
+    verifyBoundPromptImages([], [oldOutput], {
+      ...identity,
+      expectedAssetKey: oldOutput.normalizedKey,
+    }).reason,
+    "upload_identity_mismatch"
+  );
+  assert.equal(verifyBoundPromptImages([], [newUpload], identity).reason, "matched_upload_rpc");
+});
+
+test("extractConfirmedUploadIdentity parses maseQ batchexecute frame, multi-frame maseQ, XSSI JSON, and missing maseQ while excluding projectId", () => {
+  const projectId = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+  const uploadedId = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
+  const uploadedId2 = "dddddddd-dddd-4ddd-8ddd-dddddddddddd";
+  const unrelatedId = "cccccccc-cccc-4ccc-8ccc-cccccccccccc";
+  const uploadedUrl = "https://flow.google.com/asb/new-ref-token?sig=abc";
+  const uploadedUrl2 = "https://flow.google.com/asb/new-ref-token-2?sig=xyz";
+
+  const batchRaw = [
+    ")]}'",
+    "123",
+    JSON.stringify([
+      ["wrb.fr", "UpteDb", JSON.stringify([[unrelatedId, "https://flow.google.com/asb/stale-list"]]), null, null, null, "generic"],
+      ["wrb.fr", "maseQ", JSON.stringify([[projectId, uploadedId, uploadedUrl]]), null, null, null, "generic"],
+      ["wrb.fr", "maseQ", JSON.stringify([[uploadedId2, uploadedUrl2]]), null, null, null, "generic"],
+    ]),
+  ].join("\n");
+
+  const fromBatch = extractConfirmedUploadIdentity(batchRaw, {
+    url: "https://flow.google.com/_/FlowUi/data/batchexecute?rpcids=maseQ",
+    projectId,
+  });
+  assert.deepEqual([...fromBatch.mediaIds], [uploadedId, uploadedId2]);
+  assert.deepEqual([...fromBatch.urlKeys], [
+    "https://flow.google.com/asb/new-ref-token",
+    "https://flow.google.com/asb/new-ref-token-2",
+  ]);
+
+  const missingMaseQRaw = [
+    ")]}'",
+    "45",
+    JSON.stringify([
+      ["wrb.fr", "UpteDb", JSON.stringify([[unrelatedId, "https://flow.google.com/asb/stale-list"]]), null, null, null, "generic"],
+    ]),
+  ].join("\n");
+  const fromMissing = extractConfirmedUploadIdentity(missingMaseQRaw, {
+    url: "https://flow.google.com/_/FlowUi/data/batchexecute",
+    projectId,
+  });
+  assert.deepEqual([...fromMissing.mediaIds], []);
+  assert.deepEqual([...fromMissing.urlKeys], []);
+
+  const fromXssiJson = extractConfirmedUploadIdentity(
+    `)]}'\n${JSON.stringify({ projectId, mediaId: uploadedId, url: uploadedUrl })}`,
+    { url: "https://flow.google.com/fx/api/uploadUserImage", projectId }
+  );
+  assert.deepEqual([...fromXssiJson.mediaIds], [uploadedId]);
+  assert.deepEqual([...fromXssiJson.urlKeys], ["https://flow.google.com/asb/new-ref-token"]);
+});
+
+test("identifyImagesFromGallery queries flow-image-tile img, normalizes extraUrlToIds query strings, and supports multi-image prompt verification", async () => {
+  const asbUrl = "https://flow.google.com/asb/opaque-thumb-1?sig=1";
+  const asbKey = normalizeMediaUrlForSyncKey(asbUrl);
+  const rpcOnlyUrl = "https://flow.google.com/asb/opaque-thumb-2?sig=2";
+  const rpcOnlyKey = normalizeMediaUrlForSyncKey(rpcOnlyUrl);
+
+  const seenSelectors = [];
+  const fakePage = {
+    locator(selector) {
+      seenSelectors.push(selector);
+      return {
+        async evaluateAll(fn) {
+          const prevWin = globalThis.window;
+          globalThis.window = {
+            location: { href: "https://flow.google.com/project/aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa" },
+          };
+          try {
+            // Simulate <flow-image-tile data-media-id="..."><img src="/asb/opaque-thumb-1?sig=other"></flow-image-tile>
+            const fakeTileAncestor = {
+              getAttribute: (name) =>
+                name === "data-media-id" ? "22222222-2222-4222-8222-222222222222" : null,
+            };
+            const fakeImg = {
+              currentSrc: "",
+              src: "",
+              getAttribute: (name) => (name === "src" ? "/asb/opaque-thumb-1?sig=other" : null),
+              closest: (sel) => (sel === "[data-media-id]" ? fakeTileAncestor : null),
+            };
+            return fn([fakeImg, fakeImg]);
+          } finally {
+            if (prevWin === undefined) delete globalThis.window;
+            else globalThis.window = prevWin;
+          }
+        },
+      };
+    },
+  };
+
+  // Deliberately pass unnormalized URL with query token as extraUrlToIds key
+  const rpcMap = new Map([[`${rpcOnlyKey}?sig=stale-token`, new Set(["33333333-3333-4333-8333-333333333333"])]]);
+  const resolved = await identifyImagesFromGallery(
+    fakePage,
+    [
+      { index: 0, src: asbUrl, normalizedKey: asbKey, mediaIds: [] },
+      { index: 1, src: rpcOnlyUrl, normalizedKey: "", mediaIds: [] },
+      { index: 2, src: "", normalizedKey: "", mediaIds: [] },
+    ],
+    rpcMap
+  );
+
+  assert.deepEqual(seenSelectors, ["flow-image-tile img"]);
+  assert.deepEqual(resolved[0].mediaIds, ["22222222-2222-4222-8222-222222222222"]);
+  assert.deepEqual(resolved[1].mediaIds, ["33333333-3333-4333-8333-333333333333"]);
+  assert.deepEqual(resolved[2].mediaIds, []);
+
+  // Multi-image prompt verification: ref1 already bound, uploading ref2 must reject old output and accept ref2
+  const ref1 = {
+    src: "https://flow.google.com/asb/ref-1",
+    normalizedKey: "https://flow.google.com/asb/ref-1",
+    mediaIds: ["11111111-1111-4111-8111-111111111111"],
+  };
+  const oldOutput = {
+    src: "https://flow.google.com/asb/old-gen",
+    normalizedKey: "https://flow.google.com/asb/old-gen",
+    mediaIds: ["99999999-9999-4999-8999-999999999999"],
+  };
+  const ref2 = {
+    src: "https://flow.google.com/asb/ref-2",
+    normalizedKey: "https://flow.google.com/asb/ref-2",
+    mediaIds: ["22222222-2222-4222-8222-222222222222"],
+  };
+  const beforePromptKeys = new Set([ref1.normalizedKey]);
+  const ref2Identity = { requireUploadMatch: true, uploadedMediaIds: new Set(ref2.mediaIds) };
+  assert.equal(
+    verifyBoundPromptImages(beforePromptKeys, [ref1, oldOutput], ref2Identity).reason,
+    "upload_identity_mismatch"
+  );
+  assert.equal(
+    verifyBoundPromptImages(beforePromptKeys, [ref1, ref2], ref2Identity).reason,
+    "matched_upload_rpc"
+  );
+});
+
+test("pollUploadedAssetCandidate refreshes stale drawer (incl. empty project) at staleRefreshAfterMs while preserving 5000ms wait for 2K placeholders", async () => {
+  assert.equal(DRAWER_STALE_REFRESH_AFTER_MS, 1200);
+  const oldOutput = {
+    index: 0,
+    isActive: true,
+    src: "https://flow.google.com/asb/old-output",
+    normalizedKey: "https://flow.google.com/asb/old-output",
+    mediaIds: ["11111111-1111-4111-8111-111111111111"],
+  };
+  const newUpload = {
+    index: 0,
+    isActive: false,
+    src: "https://flow.google.com/asb/new-upload",
+    normalizedKey: "https://flow.google.com/asb/new-upload",
+    mediaIds: ["22222222-2222-4222-8222-222222222222"],
+  };
+
+  // 1. Existing project with stale highlighted old output: refreshes at 1200ms without dedup fallback
+  {
+    let virtualNow = 1000000;
+    let refreshed = false;
+    const refreshCalls = [];
+    const res = await pollUploadedAssetCandidate({
+      nowFn: () => virtualNow,
+      waitFn: async (ms) => {
+        virtualNow += ms;
+      },
+      timeoutMs: 10000,
+      pollIntervalMs: 300,
+      dedupFallbackAfterMs: 600,
+      refreshAfterMs: 5000,
+      staleRefreshAfterMs: 1200,
+      maxRefreshes: 2,
+      beforeAssetKeys: new Set([oldOutput.normalizedKey]),
+      beforeActiveKeys: new Set([oldOutput.normalizedKey]),
+      beforeFirstKey: oldOutput.normalizedKey,
+      beforeDrawerCount: 1,
+      hasPreUploadSnapshot: true,
+      uploadSucceeded: true,
+      requireUploadMatch: true,
+      uploadedMediaIds: new Set(["22222222-2222-4222-8222-222222222222"]),
+      refreshDrawerFn: async (ctx) => {
+        refreshCalls.push({ at: virtualNow, ...ctx });
+        virtualNow += 300;
+        refreshed = true;
+      },
+      snapshotDrawer: async () => (refreshed ? [newUpload, { ...oldOutput, index: 1 }] : [oldOutput]),
+    });
+
+    assert.equal(refreshCalls.length, 1, "Must refresh stale drawer once staleRefreshAfterMs elapses");
+    assert.equal(refreshCalls[0].at - 1000000, 1200);
+    assert.deepEqual(refreshCalls[0].unloadedIndices, []);
+    assert.equal(res.picked?.index, 0);
+    assert.equal(res.picked?.matchReason, "upload_rpc");
+    assert.equal(res.picked?.normalizedKey, newUpload.normalizedKey);
+  }
+
+  // 2. Brand-new empty project (beforeDrawerCount=0, drawer stays empty): refreshes at 1200ms and matches upload
+  {
+    let virtualNow = 2000000;
+    let refreshed = false;
+    const refreshCalls = [];
+    const res = await pollUploadedAssetCandidate({
+      nowFn: () => virtualNow,
+      waitFn: async (ms) => {
+        virtualNow += ms;
+      },
+      timeoutMs: 10000,
+      pollIntervalMs: 300,
+      refreshAfterMs: 5000,
+      staleRefreshAfterMs: 1200,
+      maxRefreshes: 2,
+      beforeAssetKeys: new Set(),
+      beforeDrawerCount: 0,
+      hasPreUploadSnapshot: true,
+      uploadSucceeded: true,
+      requireUploadMatch: true,
+      uploadedMediaIds: new Set(["22222222-2222-4222-8222-222222222222"]),
+      refreshDrawerFn: async (ctx) => {
+        refreshCalls.push({ at: virtualNow, ...ctx });
+        virtualNow += 300;
+        refreshed = true;
+      },
+      snapshotDrawer: async () => (refreshed ? [newUpload] : []),
+    });
+
+    assert.equal(refreshCalls.length, 1, "Empty project stale drawer must trigger refresh at 1200ms");
+    assert.equal(refreshCalls[0].at - 2000000, 1200);
+    assert.equal(res.picked?.matchReason, "upload_rpc");
+    assert.equal(res.picked?.normalizedKey, newUpload.normalizedKey);
+  }
+
+  // 3. requireUploadMatch: true + 2K loading placeholder (hasPendingPlaceholder=true) must wait full 5000ms
+  {
+    let virtualNow = 3000000;
+    let hydrated = false;
+    const refreshCalls = [];
+    const res = await pollUploadedAssetCandidate({
+      nowFn: () => virtualNow,
+      waitFn: async (ms) => {
+        virtualNow += ms;
+      },
+      timeoutMs: 15000,
+      pollIntervalMs: 500,
+      refreshAfterMs: 5000,
+      staleRefreshAfterMs: 1200,
+      maxRefreshes: 2,
+      beforeAssetKeys: new Set([oldOutput.normalizedKey]),
+      beforeDrawerCount: 1,
+      hasPreUploadSnapshot: true,
+      uploadSucceeded: true,
+      requireUploadMatch: true,
+      uploadedMediaIds: new Set(["22222222-2222-4222-8222-222222222222"]),
+      refreshDrawerFn: async (ctx) => {
+        refreshCalls.push({ at: virtualNow, ...ctx });
+        virtualNow += 300;
+        hydrated = true;
+      },
+      snapshotDrawer: async () =>
+        hydrated
+          ? [newUpload, { ...oldOutput, index: 1 }]
+          : [
+              { index: 0, isActive: false, src: "", normalizedKey: "", mediaIds: [], domSummary: "img" },
+              { ...oldOutput, index: 1 },
+            ],
+    });
+
+    assert.equal(refreshCalls.length, 1);
+    assert.equal(
+      refreshCalls[0].at - 3000000,
+      5000,
+      "Pending 2K placeholder must wait refreshAfterMs (5000ms), not staleRefreshAfterMs (1200ms)"
+    );
+    assert.deepEqual(refreshCalls[0].unloadedIndices, [0]);
+    assert.equal(res.picked?.matchReason, "upload_rpc");
   }
 });
