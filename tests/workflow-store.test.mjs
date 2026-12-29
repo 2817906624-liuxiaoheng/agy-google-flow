@@ -5,7 +5,10 @@ import os from "node:os";
 import path from "node:path";
 
 import { FlowStore, FlowStoreError } from "../server/store.mjs";
-import { FlowWorkflowStore } from "../server/workflow-store.mjs";
+import {
+  FlowWorkflowStore,
+  collectOutputPathsFromNodeOutputs,
+} from "../server/workflow-store.mjs";
 import { autoLayoutWorkflowNodes, placeUnpositionedNodes } from "../server/workflow-layout.mjs";
 import {
   extractTemplateVariables,
@@ -921,4 +924,63 @@ test("patchWorkflow cleans stale video_concat slots and importWorkflow enforces 
     () => wfStore.importWorkflow(JSON.stringify(tooManyEdges)),
     (err) => err instanceof FlowStoreError && err.code === "INVALID_ARGUMENT"
   );
+});
+
+test("collectOutputPathsFromNodeOutputs skips voice_gen subtitles SRT text while preserving audio path", (t) => {
+  const dir = makeTempDir("flow-wf-voice-store-");
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+
+  const wfStore = new FlowWorkflowStore(dir);
+  const voiceAudio = path.join(dir, "outputs", "voice_dialogue.wav");
+  fs.mkdirSync(path.dirname(voiceAudio), { recursive: true });
+  fs.writeFileSync(voiceAudio, Buffer.from("wav-voice-data"));
+
+  const multilineSrt = [
+    "1",
+    "00:00:00,250 --> 00:00:02,000",
+    "林深：今晚月色很美。",
+    "",
+    "2",
+    "00:00:05,400 --> 00:00:07,200",
+    "苏晚：风也温柔。",
+  ].join("\n");
+
+  const extracted = collectOutputPathsFromNodeOutputs({
+    audio: voiceAudio,
+    subtitles: multilineSrt,
+    seed: 42,
+    jobId: "rj_voice_1",
+  });
+  assert.deepEqual(extracted, [voiceAudio]);
+
+  // Verify isRecordedWorkflowMedia accepts voiceAudio and never breaks on multiline SRT subtitles in runs
+  wfStore.createRun({
+    workflowId: "wf_voice_test",
+    workflowName: "Voice Run",
+    status: "completed",
+    nodeStates: {
+      voice_1: {
+        status: "completed",
+        fingerprint: "fp_voice_1",
+        outputs: {
+          audio: voiceAudio,
+          subtitles: multilineSrt,
+          jobId: "rj_voice_1",
+        },
+      },
+    },
+  });
+  assert.equal(wfStore.isRecordedWorkflowMedia(voiceAudio), true);
+
+  // Verify NODE_ID_PREFIX assigns voice_1 for voice_gen
+  const baseWf = wfStore.saveWorkflow({
+    name: "Voice Prefix Test",
+    nodes: [],
+    edges: [],
+  });
+  const { summary } = wfStore.patchWorkflow({
+    id: baseWf.id,
+    addNodes: [{ type: "voice_gen", config: { mode: "single", text: "你好" } }],
+  });
+  assert.deepEqual(summary.addedNodeIds, ["voice_1"]);
 });

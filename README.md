@@ -2,7 +2,7 @@
   <img src="./assets/logo.svg" alt="Google Flow Studio" width="84" height="84" />
   <h1>Google Flow Studio for Antigravity</h1>
   <p>
-    Drive <a href="https://flow.google.com">Google Flow</a> and an on-demand <strong>Colab Remote GPU Worker</strong> directly inside Antigravity — featuring a built-in <strong>AI Director</strong> (one-sentence idea to finished anime short drama, music MV, or motion-transfer video), an 18-node creative Workflow Canvas with bidirectional AI sync, <strong>MiniMax-H3 (Ref2VA/FL2VA)</strong> as the preferred default video &amp; motion transfer engine, Nano Banana &amp; Omni/Veo generation, Wan 2.2 Animate / SteadyDancer fallback, Real-ESRGAN + GPU RIFE 4.9 upscaling, dual-engine <strong>ACE-Step 1.5 + DiffRhythm 2</strong> BGM, MMAudio SFX, TTS lip-sync, and SAM2 video matting.
+    Drive <a href="https://flow.google.com">Google Flow</a> and an on-demand <strong>Colab Remote GPU Worker</strong> directly inside Antigravity — featuring a built-in <strong>AI Director</strong> (one-sentence idea to finished anime short drama, music MV, or motion-transfer video), a 19-node creative Workflow Canvas with bidirectional AI sync, <strong>MiniMax-H3 (Ref2VA/FL2VA)</strong> as the preferred default video &amp; motion transfer engine, <strong>Qwen3-TTS 1.7B</strong> decoupled multi-role voice acting with auto SRT, Nano Banana &amp; Omni/Veo generation, Wan 2.2 Animate / SteadyDancer fallback, Real-ESRGAN + GPU RIFE 4.9 upscaling, dual-engine <strong>ACE-Step 1.5 + DiffRhythm 2</strong> BGM, MMAudio SFX, TTS lip-sync, and SAM2 video matting.
   </p>
   <p>
     <strong>English</strong> · <a href="./README.zh-CN.md">简体中文</a>
@@ -24,7 +24,7 @@
   <tr>
     <td width="50%">
       <img src="./assets/screenshots/studio-workflow-dark.png" alt="Node-Based Workflow Canvas (Dark Theme)" />
-      <p align="center"><sub><strong>Node-Based Workflow Canvas (Dark)</strong> — 18 typed nodes, 5 color-coded ports, Remote GPU modules &amp; auto-layout</sub></p>
+      <p align="center"><sub><strong>Node-Based Workflow Canvas (Dark)</strong> — 19 typed nodes, 5 color-coded ports, Remote GPU modules &amp; auto-layout</sub></p>
     </td>
     <td width="50%">
       <img src="./assets/screenshots/studio-workflow-light.png" alt="Workflow Canvas Run Progress & Light Theme" />
@@ -57,12 +57,14 @@
 
 ## What's New in v1.4.0
 
-### Dual-Track Director Continuity, Locked-Seed Refine & Local FFmpeg Mastering
-- **18 Typed Nodes · 5 Color-Coded Ports · 7 Built-In Presets** — Upgrades the AI Director (`flow-director` + `AiDirectorModal`) and local post-production pipeline for commercial-grade consistency with zero extra GPU cost:
-  - **Homogeneous Dual-Track Director Architecture** — Avoids reloading a second 33B DiT inside one workflow by locking each project onto a homogeneous track: **Track A (`FL2VA` Keyframe-First, `i2v`/`flf2v`)** generates per-shot 2K keyframes via `Nano Banana 3`, chains `frame_extract(last) → startFrame` for continuous action, unlocks `turbo_8` (768p) Refine, and ships the new **`preset_minimax_h3_keyframe_drama`** preset; **Track B (`Ref2VA`, `r2v`)** locks cross-clip speaker voice via `h3_clip_1.audio (.flac) → h3_clip_i.refAudio`.
-  - **True Random Seed + Two-Stage Rough-Cut → Locked-Seed Refine** — Fixes Colab `seed: null` to generate true random seeds and return `outputs.seed` (with one-click **Lock Last Seed** in `MiniMaxH3VideoNode`). Rough-cut at `480p + turbo_4`, then lock winning seeds via `flow_patch_workflow` to upgrade to `768p + turbo_8` / `576p + latentUpscale` / `native_20` with 100% upstream cache reuse.
-  - **Zero-GPU Local FFmpeg Mastering & Subtitle Burn-In (`video_concat`)** — Adds per-clip **EBU R128 loudness normalization** (`loudnessNormalize`), automatic **BGM sidechain ducking** under dialogue (`bgmDucking` + `alimiter`), and **`.srt`/`.ass` / inline SRT subtitle burn-in** (`subtitlePath` / `subtitleText` with CJK font fallback), preserving lossless `-c copy` fast-path and legacy cache fingerprints when disabled.
-  - **Crisp AI Director Modal Options** — Adds **Keyframe First** (`FL2VA`) and **Burn Subtitles** (`SRT/ASS`) checkboxes alongside 1080p Upscale.
+### Dual-Track Director Continuity, Qwen3-TTS Multi-Role Voice, Anti-Jump-Cut & 3-Track FFmpeg Mastering
+- **19 Typed Nodes · 5 Color-Coded Ports · 7 Built-In Presets** — Upgrades the AI Director (`flow-director` + `AiDirectorModal`), adds decoupled **Qwen3-TTS 1.7B** voice acting (`voice_gen`), and upgrades `video_concat` to full 3-track local mastering:
+  - **Decoupled Multi-Role AI Voice (`voice_gen`, Qwen3-TTS 1.7B)** — Supports both `single` line and `script` multi-character modes with zero-shot **VoiceDesign → Base** voice cloning for 100% speaker timbre consistency across clips, aligned to MiniMax-H3's `5.17s/clip` slot with automatic `audio` + `subtitles` (SRT) outputs. Eliminates 4-step vocoder artifacts and prevents H3 from hallucinating on-screen text/subtitles.
+  - **Anti-Jump-Cut Shot Direction** — Enforces the **30-Degree Rule**, explicit shot-size alternation (`WS` / `MS` / `OTS` / `CU` / `Insert`), **180-Degree Axis** continuity, and differentiated keyframe camera angles (close-ups, over-the-shoulder, and inserts use the empty scene plate strictly for lighting/palette reference with shallow-DoF framing).
+  - **Homogeneous Dual-Track Director Architecture** — Avoids reloading a second 33B DiT inside one workflow by locking each project onto a homogeneous track: **Track A (`FL2VA` Keyframe-First, `i2v`/`flf2v`)** generates per-shot 2K keyframes via `Nano Banana 3`, chains `frame_extract(last) → startFrame` for continuous action, unlocks `turbo_8` (768p) Refine, and ships the **`preset_minimax_h3_keyframe_drama`** preset; **Track B (`Ref2VA`, `r2v`)** locks cross-clip speaker voice via `h3_clip_1.audio (.flac) → h3_clip_i.refAudio`.
+  - **True Random Seed + Two-Stage Rough-Cut → Locked-Seed Refine** — Fixes Colab `seed: null` to generate true random seeds and return `outputs.seed` (with one-click **Lock Last Seed** in `MiniMaxH3VideoNode` & `VoiceGenNode`). Rough-cut at `480p + turbo_4`, then lock winning seeds via `flow_patch_workflow` to upgrade to `768p + turbo_8` / `576p + latentUpscale` / `native_20` with 100% upstream cache reuse.
+  - **Zero-GPU 3-Track Local FFmpeg Mastering & Subtitle Burn-In (`video_concat`)** — Adds wired `voice` (`audio`) and `subtitles` (`text`) handles alongside `bgm`, `originalAudioVolume` & `voiceVolume` balance sliders, per-clip **EBU R128 loudness normalization** (`loudnessNormalize`), automatic **BGM sidechain ducking** under dialogue (`bgmDucking` + `alimiter`), and **`.srt`/`.ass` / inline / wired SRT subtitle burn-in** (`subtitlePath` / `subtitleText` with CJK font fallback).
+  - **Crisp AI Director Modal Options** — Adds **Voice Mode** (`Studio Voice` / `Native Audio` / `BGM Only`), **Keyframe First** (`FL2VA`), and **Burn Subtitles** (`SRT/ASS`) alongside 1080p Upscale.
 
 ---
 
@@ -131,6 +133,7 @@
 | Node | Engine / Model | Recommended GPU | T4 (16GB) Support |
 | :--- | :--- | :--- | :--- |
 | `minimax_h3_video` | **MiniMax-H3 (Preferred Video)** — Ref2VA / FL2VA, 24fps Audio-Video + 3D Latent 1.5× | G4 / A100 / L4 (`>= 24GB`) | Unsupported — Fail-Fast (`GPU_VRAM_OR_RAM_INSUFFICIENT`) |
+| `voice_gen` | **Qwen3-TTS 1.7B** — VoiceDesign + Base multi-role voice cloning & auto SRT | T4 / L4 / A100 / G4 | Smooth |
 | `motion_transfer` | **MiniMax-H3 (Default)** · Wan 2.2 Animate-14B (FP8 Scaled / LightX2V) · SteadyDancer-14B | G4 / A100 / L4 (`>= 24GB`) | Wan 2.2 auto ONNX OpenPose fallback; MiniMax-H3 Fail-Fast |
 | `video_upscale` | Real-ESRGAN (General / Anime v3 / Anime 6B) + GPU RIFE 4.9 | T4 / L4 / A100 / G4 | Smooth |
 | `bgm_gen` | **ACE-Step 1.5 (Default)** · **DiffRhythm 2** (Fast vocal songs with lyrics) | T4 / L4 / A100 / G4 | Smooth |
@@ -242,7 +245,7 @@ agy-google-flow/
 │   ├── browser.mjs                 # Playwright Chromium manager, auth, sync & remote delete
 │   ├── flow-driver.mjs             # Composer automation (image/video/frames/ingredients/music)
 │   ├── job-runner.mjs              # Serial FIFO job runner with configurable cooldown
-│   ├── workflow-schemas.mjs        # Zod schemas for 18 nodes, 5 port types & DAG validation
+│   ├── workflow-schemas.mjs        # Zod schemas for 19 nodes, 5 port types & DAG validation
 │   ├── workflow-presets.mjs        # 7 built-in creative workflow presets
 │   ├── workflow-layout.mjs         # Collision-free layered DAG auto-layout engine
 │   ├── workflow-store.mjs          # Workflow & run persistence, atomic patching & export/import

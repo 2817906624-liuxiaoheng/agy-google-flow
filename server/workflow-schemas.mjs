@@ -35,8 +35,20 @@ export const NODE_TYPES = /** @type {const} */ ([
   "minimax_h3_video",
   "sfx_gen",
   "tts_lipsync",
+  "voice_gen",
   "video_matting",
   "output",
+]);
+
+export const REMOTE_DEFERRED_NODE_TYPES = new Set([
+  "bgm_gen",
+  "video_upscale",
+  "motion_transfer",
+  "minimax_h3_video",
+  "sfx_gen",
+  "tts_lipsync",
+  "voice_gen",
+  "video_matting",
 ]);
 
 export const RUN_STATUSES = /** @type {const} */ ([
@@ -322,6 +334,8 @@ export const VideoConcatConfigSchema = z
     bgmPlaceholderFilename: z.string().optional(),
     bgmVolume: z.number().min(0).max(2).default(0.35),
     muteOriginalAudio: z.boolean().default(false),
+    originalAudioVolume: z.number().min(0).max(2).default(1.0),
+    voiceVolume: z.number().min(0).max(2).default(1.0),
     bgmFadeOut: z.number().min(0).max(5).default(1.0),
     loudnessNormalize: z.boolean().default(false),
     bgmDucking: z.boolean().default(false),
@@ -336,6 +350,8 @@ export const VideoConcatConfigSchema = z
     bgmPath: "",
     bgmVolume: 0.35,
     muteOriginalAudio: false,
+    originalAudioVolume: 1.0,
+    voiceVolume: 1.0,
     bgmFadeOut: 1.0,
     loudnessNormalize: false,
     bgmDucking: false,
@@ -350,6 +366,8 @@ export const VideoConcatConfigSchema = z
     ...(cfg.bgmPlaceholderFilename ? { bgmPlaceholderFilename: cfg.bgmPlaceholderFilename } : {}),
     bgmVolume: Math.round(cfg.bgmVolume * 100) / 100,
     muteOriginalAudio: Boolean(cfg.muteOriginalAudio),
+    originalAudioVolume: Math.round(cfg.originalAudioVolume * 100) / 100,
+    voiceVolume: Math.round(cfg.voiceVolume * 100) / 100,
     bgmFadeOut: Math.round(cfg.bgmFadeOut * 10) / 10,
     loudnessNormalize: Boolean(cfg.loudnessNormalize),
     bgmDucking: Boolean(cfg.bgmDucking),
@@ -544,6 +562,62 @@ export const TtsLipsyncConfigSchema = z
     seed: null,
   });
 
+export const VoiceGenCharacterSchema = z.object({
+  id: z.string().min(1).max(64),
+  name: z.string().max(64).default(""),
+  language: z.enum(["auto", "zh", "ja", "en", "ko"]).optional(),
+  instruct: z.string().max(1000).default(""),
+  refAudioPath: z.string().default(""),
+  refAudioPlaceholderFilename: z.string().default(""),
+  refText: z.string().max(2000).default(""),
+  sampleText: z.string().max(500).default(""),
+});
+
+export const VoiceGenLineSchema = z.object({
+  clipIndex: z.number().int().min(1).max(100),
+  offsetSec: z.number().min(0).max(30).default(0.25),
+  startSec: z.number().min(0).max(3600).nullable().optional(),
+  character: z.string().max(64).default(""),
+  text: z.string().max(1000).default(""),
+  instruct: z.string().max(500).default(""),
+});
+
+export const VoiceGenConfigSchema = z
+  .object({
+    mode: z.enum(["single", "script"]).default("single"),
+    language: z.enum(["auto", "zh", "ja", "en", "ko"]).default("zh"),
+    text: z.string().max(8000).default(""),
+    voiceInstruct: z.string().max(1000).default(""),
+    refAudioPath: z.string().default(""),
+    refAudioPlaceholderFilename: z.string().default(""),
+    refText: z.string().max(2000).default(""),
+    clipDurationSec: z.number().min(1).max(60).default(5.17),
+    characters: z.array(VoiceGenCharacterSchema).max(16).default([]),
+    lines: z.array(VoiceGenLineSchema).max(100).default([]),
+    speed: z.number().min(0.5).max(2.0).default(1.0),
+    generateSubtitles: z.boolean().default(true),
+    speakerPrefixInSubtitles: z.boolean().default(true),
+    fitToClipSlot: z.boolean().default(true),
+    seed: z.number().int().min(0).max(2147483647).nullable().default(null),
+  })
+  .default({
+    mode: "single",
+    language: "zh",
+    text: "",
+    voiceInstruct: "",
+    refAudioPath: "",
+    refAudioPlaceholderFilename: "",
+    refText: "",
+    clipDurationSec: 5.17,
+    characters: [],
+    lines: [],
+    speed: 1.0,
+    generateSubtitles: true,
+    speakerPrefixInSubtitles: true,
+    fitToClipSlot: true,
+    seed: null,
+  });
+
 export const VideoMattingConfigSchema = z
   .object({
     mode: z.enum(["matting", "pose"]).default("matting"),
@@ -600,6 +674,7 @@ export const WorkflowNodeSchema = z.discriminatedUnion("type", [
   makeNodeSchema("minimax_h3_video", MinimaxH3VideoConfigSchema),
   makeNodeSchema("sfx_gen", SfxGenConfigSchema),
   makeNodeSchema("tts_lipsync", TtsLipsyncConfigSchema),
+  makeNodeSchema("voice_gen", VoiceGenConfigSchema),
   makeNodeSchema("video_matting", VideoMattingConfigSchema),
   makeNodeSchema("output", OutputConfigSchema),
 ]);
@@ -782,6 +857,16 @@ const STATIC_PORT_SPECS = Object.freeze({
     ],
     outputs: [{ id: "video", type: "video" }],
   },
+  voice_gen: {
+    inputs: [
+      { id: "script", type: "text", accepts: ["text"], multiple: false },
+      { id: "refAudio", type: "audio", accepts: ["audio"], multiple: false },
+    ],
+    outputs: [
+      { id: "audio", type: "audio" },
+      { id: "subtitles", type: "text" },
+    ],
+  },
   video_matting: {
     inputs: [{ id: "video", type: "video", accepts: ["video"], multiple: false }],
     outputs: [
@@ -829,6 +914,18 @@ export function getNodePortSpec(node) {
           id: "bgm",
           type: "audio",
           accepts: ["audio"],
+          multiple: false,
+        },
+        {
+          id: "voice",
+          type: "audio",
+          accepts: ["audio"],
+          multiple: false,
+        },
+        {
+          id: "subtitles",
+          type: "text",
+          accepts: ["text"],
           multiple: false,
         },
       ],
@@ -908,6 +1005,25 @@ export function projectSanitizedWorkflowForExport(workflow, exportedAt = new Dat
         cfg.refAudioPlaceholderFilename = refAudioName;
       } else {
         delete cfg.refAudioPlaceholderFilename;
+      }
+      cleanConfig = cfg;
+    } else if (node.type === "voice_gen") {
+      const cfg = structuredClone(node.data.config);
+      const refAudioName = extractCrossPlatformBasename(
+        cfg.refAudioPath || cfg.refAudioPlaceholderFilename || ""
+      );
+      cfg.refAudioPath = "";
+      cfg.refAudioPlaceholderFilename = refAudioName || "";
+      if (Array.isArray(cfg.characters)) {
+        cfg.characters = cfg.characters.map((ch) => {
+          const nextCh = { ...ch };
+          const chRefName = extractCrossPlatformBasename(
+            nextCh.refAudioPath || nextCh.refAudioPlaceholderFilename || ""
+          );
+          nextCh.refAudioPath = "";
+          nextCh.refAudioPlaceholderFilename = chRefName || "";
+          return nextCh;
+        });
       }
       cleanConfig = cfg;
     } else {
@@ -1058,15 +1174,6 @@ export function validateWorkflowGraph(workflow) {
   // Kahn's algorithm for cycle detection & deterministic topological order.
   // Defer Remote GPU nodes behind ready local/Flow nodes so all upstream Google Flow
   // generation finishes before probing or waking a Remote GPU Worker (e.g. Colab).
-  const REMOTE_DEFERRED_NODE_TYPES = new Set([
-    "bgm_gen",
-    "video_upscale",
-    "motion_transfer",
-    "minimax_h3_video",
-    "sfx_gen",
-    "tts_lipsync",
-    "video_matting",
-  ]);
   const normalQueue = [];
   const remoteQueue = [];
   const enqueueReady = (nodeId) => {

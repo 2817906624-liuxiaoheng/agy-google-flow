@@ -639,3 +639,199 @@ test("concatVideos real FFmpeg integration: loudnessNormalize, bgmDucking, and C
     "Silent-only clips with loudnessNormalize=true should preserve lossless stream copy fast path"
   );
 });
+
+test("buildConcatFilterComplex 3-track voice_gen + originalAudio + BGM graph and real FFmpeg mastering", async (t) => {
+  // 1. Unit checks for filter graph structure
+  const metas = [
+    { duration: 2.0, width: 640, height: 360, hasAudio: true },
+    { duration: 2.0, width: 640, height: 360, hasAudio: true },
+  ];
+
+  // 3-track mix with bgmDucking + loudnessNormalize + originalAudioVolume=0.25
+  const threeTrackPlan = buildConcatFilterComplex(metas, {
+    transition: "none",
+    hasVoice: true,
+    voiceVolume: 1.1,
+    hasBgm: true,
+    bgmVolume: 0.35,
+    muteOriginalAudio: false,
+    originalAudioVolume: 0.25,
+    bgmFadeOut: 0.5,
+    loudnessNormalize: true,
+    bgmDucking: true,
+  });
+  assert.equal(threeTrackPlan.totalVideoDuration, 4);
+  assert.equal(threeTrackPlan.audioMap, "[aout]");
+  const segs3 = threeTrackPlan.filterComplex.split(";");
+  // Original audio gets volume=0.25 and NO loudnorm when hasVoice is true
+  const orig0 = segs3.find((s) => s.startsWith("[0:a]"));
+  assert.ok(orig0 && orig0.includes(",volume=0.25"), `Expected original audio volume=0.25, got: ${orig0}`);
+  assert.ok(!orig0.includes("loudnorm"), `Original audio must not run loudnorm when hasVoice=true: ${orig0}`);
+  // Voice gets input 2 ([2:a]), loudnorm, volume=1.10, apad + atrim=0:4.000
+  const voiceSeg = segs3.find((s) => s.startsWith("[2:a]"));
+  assert.ok(voiceSeg && voiceSeg.includes("loudnorm=I=-16:TP=-1.5:LRA=11"), `Expected voice loudnorm: ${voiceSeg}`);
+  assert.ok(voiceSeg && voiceSeg.includes(",volume=1.10"), `Expected voice volume=1.10: ${voiceSeg}`);
+  assert.ok(voiceSeg && voiceSeg.includes(",apad,atrim=0:4.000,asetpts=PTS-STARTPTS[avoice]"), `Expected voice pad+trim to 4.000: ${voiceSeg}`);
+  // BGM is input 3 ([3:a]), ducked by [avoice_sc], and mixed with 3 inputs
+  const bgmSeg = segs3.find((s) => s.startsWith("[3:a]"));
+  assert.ok(bgmSeg && bgmSeg.includes("atrim=0:4.000"), `Expected BGM atrim=0:4.000: ${bgmSeg}`);
+  assert.ok(threeTrackPlan.filterComplex.includes("[avoice]asplit=2[avoice_mix][avoice_sc]"));
+  assert.ok(
+    threeTrackPlan.filterComplex.includes(
+      "[abgm][avoice_sc]sidechaincompress=threshold=0.04:ratio=6:attack=30:release=350[abgm_duck]"
+    )
+  );
+  assert.ok(
+    threeTrackPlan.filterComplex.includes(
+      "[avoice_mix][aorig][abgm_duck]amix=inputs=3:duration=first:dropout_transition=2:normalize=0,alimiter=limit=0.95[aout]"
+    )
+  );
+
+  // 2. Real FFmpeg execution tests
+  const ffmpegBin = getAvailableFfmpeg();
+  if (!ffmpegBin) {
+    t.skip("neither bundled ffmpeg-static nor system ffmpeg is available");
+    return;
+  }
+
+  const dir = makeTempDir("flow-concat-3track-");
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+
+  const { spawnSync } = await import("node:child_process");
+  const getMeanVolumeDb = (filePath, audioFilter = "volumedetect") => {
+    const proc = spawnSync(
+      ffmpegBin,
+      ["-hide_banner", "-i", filePath, "-af", audioFilter, "-f", "null", "-"],
+      { encoding: "utf8", timeout: 20000 }
+    );
+    assert.equal(proc.status, 0, `volumedetect failed: ${proc.stderr}`);
+    const m = /mean_volume:\s*(-?\d+(?:\.\d+)?)\s*dB/i.exec(proc.stderr || "");
+    assert.ok(m, `Could not parse mean_volume from: ${proc.stderr}`);
+    return Number(m[1]);
+  };
+
+  // Create two 2.0s clips with quiet original ambience (total 4.0s)
+  const clipA = path.join(dir, "clipA.mp4");
+  const clipB = path.join(dir, "clipB.mp4");
+  for (const [outFile, color, freq] of [
+    [clipA, "navy", 600],
+    [clipB, "darkgreen", 650],
+  ]) {
+    execFileSync(
+      ffmpegBin,
+      [
+        "-y",
+        "-f", "lavfi", "-i", `color=c=${color}:s=320x180:d=2:r=24`,
+        "-f", "lavfi", "-i", `sine=frequency=${freq}:duration=2`,
+        "-af", "volume=0.5",
+        "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "128k",
+        outFile,
+      ],
+      { stdio: "ignore", timeout: 20000 }
+    );
+  }
+
+  // Create a SHORTER 1.2s quiet voice track (should be padded to 4.0s, never truncating video!)
+  const shortVoice = path.join(dir, "short_voice.wav");
+  execFileSync(
+    ffmpegBin,
+    ["-y", "-f", "lavfi", "-i", "sine=frequency=2200:duration=1.2", "-af", "volume=0.08", "-c:a", "pcm_s16le", shortVoice],
+    { stdio: "ignore", timeout: 20000 }
+  );
+
+  // Create a 2.5s BGM track (shorter than 4.0s too, looped via -stream_loop -1 and trimmed to 4.0s)
+  const bgmWav = path.join(dir, "bgm.wav");
+  execFileSync(
+    ffmpegBin,
+    ["-y", "-f", "lavfi", "-i", "sine=frequency=200:duration=2.5", "-af", "volume=0.8", "-c:a", "pcm_s16le", bgmWav],
+    { stdio: "ignore", timeout: 20000 }
+  );
+
+  // Missing voicePath throws NOT_FOUND
+  await assert.rejects(
+    () =>
+      concatVideos({
+        videoPaths: [clipA, clipB],
+        voicePath: path.join(dir, "nonexistent_voice.wav"),
+        outputPath: path.join(dir, "missing_voice_out.mp4"),
+      }),
+    (err) => err instanceof FlowStoreError && err.code === "NOT_FOUND"
+  );
+
+  // Test A: 2 clips + shorter voicePath + muteOriginalAudio + bgmPath + loudnessNormalize + bgmDucking + subtitleText
+  const outMastered = path.join(dir, "out_voice_bgm_sub.mp4");
+  const srtText = [
+    "1",
+    "00:00:00,100 --> 00:00:01,200",
+    "旁白：测试短配音不截断整片时长",
+    "",
+  ].join("\n");
+  const masteredRes = await concatVideos({
+    videoPaths: [clipA, clipB],
+    outputPath: outMastered,
+    muteOriginalAudio: true,
+    voicePath: shortVoice,
+    voiceVolume: 1.0,
+    bgmPath: bgmWav,
+    bgmVolume: 0.35,
+    bgmFadeOut: 0.5,
+    loudnessNormalize: true,
+    bgmDucking: true,
+    subtitleText: srtText,
+  });
+  assert.equal(masteredRes.clipCount, 2);
+  assert.equal(masteredRes.engine, "ffmpeg-reencode");
+  const masteredMeta = await probeVideoMeta(outMastered);
+  assert.equal(masteredMeta.hasAudio, true);
+  assert.ok(
+    masteredMeta.duration !== null && masteredMeta.duration >= 3.85 && masteredMeta.duration <= 4.2,
+    `Expected full ~4.0s output duration (NOT truncated by 1.2s voice), got ${masteredMeta.duration}s`
+  );
+  // Loudness normalized voice during 0.2..1.0s should be far louder than raw -25dB input
+  const rawVoiceDb = getMeanVolumeDb(shortVoice);
+  const masteredVoiceDb = getMeanVolumeDb(outMastered, "atrim=0.2:1.0,highpass=f=1000,volumedetect");
+  assert.ok(
+    masteredVoiceDb > rawVoiceDb + 4.0,
+    `Expected loudnessNormalize to lift quiet voice: raw=${rawVoiceDb} dB vs mastered=${masteredVoiceDb} dB`
+  );
+
+  // Test B: 3-track mix (muteOriginalAudio: false, originalAudioVolume: 0.25, voicePath, bgmPath, bgmDucking: true)
+  const outThreeTrack = path.join(dir, "out_three_track.mp4");
+  const threeRes = await concatVideos({
+    videoPaths: [clipA, clipB],
+    outputPath: outThreeTrack,
+    muteOriginalAudio: false,
+    originalAudioVolume: 0.25,
+    voicePath: shortVoice,
+    voiceVolume: 1.0,
+    bgmPath: bgmWav,
+    bgmVolume: 0.35,
+    bgmFadeOut: 0.5,
+    loudnessNormalize: true,
+    bgmDucking: true,
+  });
+  assert.equal(threeRes.clipCount, 2);
+  const threeMeta = await probeVideoMeta(outThreeTrack);
+  assert.equal(threeMeta.hasAudio, true);
+  assert.ok(
+    threeMeta.duration !== null && threeMeta.duration >= 3.85 && threeMeta.duration <= 4.2,
+    `Expected 3-track output ~4.0s, got ${threeMeta.duration}s`
+  );
+
+  // Test C: Single clip + voicePath is allowed without error
+  const outSingleVoice = path.join(dir, "out_single_voice.mp4");
+  const singleRes = await concatVideos({
+    videoPaths: [clipA],
+    outputPath: outSingleVoice,
+    muteOriginalAudio: true,
+    voicePath: shortVoice,
+  });
+  assert.equal(singleRes.clipCount, 1);
+  assert.equal(singleRes.engine, "ffmpeg-reencode");
+  const singleMeta = await probeVideoMeta(outSingleVoice);
+  assert.equal(singleMeta.hasAudio, true);
+  assert.ok(
+    singleMeta.duration !== null && singleMeta.duration >= 1.85 && singleMeta.duration <= 2.2,
+    `Expected single clip + shorter voice to stay ~2.0s, got ${singleMeta.duration}s`
+  );
+});

@@ -2,7 +2,7 @@
   <img src="./assets/logo.svg" alt="Google Flow Studio" width="84" height="84" />
   <h1>Google Flow Studio（Antigravity 插件）</h1>
   <p>
-    在 Antigravity 侧边栏与对话中直接驱动 <a href="https://flow.google.com">Google Flow</a> 与按需拉起的 <strong>Colab 远程 GPU Worker</strong> — 内置<strong>AI 导演</strong>（一句话创意端到端拍成动漫短剧、音乐 MV 或动作复刻成片），提供 18 种节点的创意工作流画布与 AI 双向同步、以 <strong>MiniMax-H3 全模态音画视频/动作复刻</strong>为默认首选视频引擎，并支持 Nano Banana / Omni / Veo 生成、Wan 2.2 Animate / SteadyDancer 回退、Real-ESRGAN + GPU RIFE 4.9 超分补帧、<strong>ACE-Step 1.5 + DiffRhythm 2</strong> 双引擎 AI 配乐、MMAudio 音效、TTS 口型同步与 SAM2 人像抠像。
+    在 Antigravity 侧边栏与对话中直接驱动 <a href="https://flow.google.com">Google Flow</a> 与按需拉起的 <strong>Colab 远程 GPU Worker</strong> — 内置<strong>AI 导演</strong>（一句话创意端到端拍成动漫短剧、音乐 MV 或动作复刻成片），提供 19 种节点的创意工作流画布与 AI 双向同步、以 <strong>MiniMax-H3 全模态音画视频/动作复刻</strong>为默认首选视频引擎、支持 <strong>Qwen3-TTS 1.7B</strong> 音画解耦多角色独立配音与自动字幕，并支持 Nano Banana / Omni / Veo 生成、Wan 2.2 Animate / SteadyDancer 回退、Real-ESRGAN + GPU RIFE 4.9 超分补帧、<strong>ACE-Step 1.5 + DiffRhythm 2</strong> 双引擎 AI 配乐、MMAudio 音效、TTS 口型同步与 SAM2 人像抠像。
   </p>
   <p>
     <a href="./README.md">English</a> · <strong>简体中文</strong>
@@ -24,7 +24,7 @@
   <tr>
     <td width="50%">
       <img src="./assets/screenshots/studio-workflow-dark.png" alt="节点式工作流画布（深色主题）" />
-      <p align="center"><sub><strong>节点式创意工作流画布（深色）</strong> — 18 种专业节点、5 色强类型端口、远程 GPU 模块与自动分层排版</sub></p>
+      <p align="center"><sub><strong>节点式创意工作流画布（深色）</strong> — 19 种专业节点、5 色强类型端口、远程 GPU 模块与自动分层排版</sub></p>
     </td>
     <td width="50%">
       <img src="./assets/screenshots/studio-workflow-light.png" alt="工作流实时运行进度与浅色主题" />
@@ -57,12 +57,14 @@
 
 ## v1.4.0 核心新特性
 
-### 双轨连续性 AI 导演、粗剪锁种精渲与纯本机 FFmpeg 后期母带
-- **18 种强类型节点 · 5 色端口 · 7 套内置预设**：在零新增 GPU 成本前提下全面升级 AI 导演（`flow-director` + 导演弹窗）与 `video_concat` 后期母带链路：
-  - **同族同构双轨制片架构**：严禁单条工作流混装两套 33B DiT，按片型自动锁定同族轨道——**轨道 A（关键帧先行 `FL2VA`，`i2v`/`flf2v`）** 先由 `Nano Banana 3` 出逐镜 2K 关键帧确认构图，连续动作经 `frame_extract(last) → startFrame` 无缝接力并解锁 `turbo_8` (768p) 精渲，同时新增内置预设 **`preset_minimax_h3_keyframe_drama`**；**轨道 B（多图参考 + 音色锁 `Ref2VA`，`r2v`）** 默认直连 `h3_clip_1.audio (.flac) → h3_clip_i.refAudio` 锁定跨段声线。
-  - **真随机种子回传与「粗剪抽卡 → 锁种精渲」两阶段闭环**：Colab `seed: null` 改为真随机生成并回传 `outputs.seed`（`MiniMaxH3VideoNode` 新增一键「锁定上次种子」）；先以 `480p + turbo_4` 低成本抽表演，挑中后经 `flow_patch_workflow` 锁种升级 `768p + turbo_8` / `576p + latentUpscale` / `native_20`，上游 2K 资产与 BGM 100% 吃缓存跳过。
-  - **纯本机 FFmpeg 后期母带与字幕硬烧（`video_concat`，零 GPU 成本）**：内置单段 **EBU R128 响度均衡**（`loudnessNormalize`）、对白自动 **BGM 侧链压低避让**（`bgmDucking` + `alimiter` 防爆音）与 **`.srt`/`.ass` / 内联 SRT 字幕烧录**（`subtitlePath` / `subtitleText`，自动规范 ASS 样式与 CJK 字体回退），未启用时保持无损 `-c copy` 极速路径与旧缓存指纹 100% 兼容。
-  - **AI 导演弹窗极简增强**：新增「**关键帧先行**」（`FL2VA`）与「**烧录字幕**」（`SRT/ASS`）勾选框，一键下发结构化导演指令。
+### 双轨连续性 AI 导演、Qwen3-TTS 独立配音、反跳切分镜与三轨 FFmpeg 后期母带
+- **19 种强类型节点 · 5 色端口 · 7 套内置预设**：全面升级 AI 导演（`flow-director` + 导演弹窗），新增 **Qwen3-TTS 1.7B** 独立配音节点（`voice_gen`）与 `video_concat` 三轨本机母带链路：
+  - **音画解耦多角色独立配音（`voice_gen`，Qwen3-TTS 1.7B）**：支持 `single` 单句与 `script` 多角色剧本模式，通过 **VoiceDesign 零素材捏声 → Base 自动克隆** 锁死全剧同角色 100% 一致音色，按 MiniMax-H3 实际单窗时长 `5.17s/镜` 对齐并同时输出 `audio` 与自动 `subtitles`（SRT）；彻底告别 4 步电音并杜绝 H3 画面乱蹦中文字幕。
+  - **反跳切镜头语言与差异化关键帧**：严格执行 **30° 机位原则**、景别交替矩阵（`WS` / `MS` / `OTS` / `CU` / `Insert`）与 **180° 轴线**；单人特写、过肩镜头与道具俯拍关键帧仅以空镜做冷暖色温与材质参考，强制全新机位与浅景深构图，消除硬切跳切感。
+  - **同族同构双轨制片架构**：严禁单条工作流混装两套 33B DiT，按片型自动锁定同族轨道——**轨道 A（关键帧先行 `FL2VA`，`i2v`/`flf2v`）** 先由 `Nano Banana 3` 出逐镜 2K 关键帧确认构图，连续动作经 `frame_extract(last) → startFrame` 无缝接力并解锁 `turbo_8` (768p) 精渲，同时内置 **`preset_minimax_h3_keyframe_drama`** 预设；**轨道 B（多图参考 + 音色锁 `Ref2VA`，`r2v`）** 默认直连 `h3_clip_1.audio (.flac) → h3_clip_i.refAudio` 锁定跨段声线。
+  - **真随机种子回传与「粗剪抽卡 → 锁种精渲」两阶段闭环**：Colab `seed: null` 改为真随机生成并回传 `outputs.seed`（`MiniMaxH3VideoNode` 与 `VoiceGenNode` 均支持一键「锁定上次种子」）；先以 `480p + turbo_4` 低成本抽表演，挑中后经 `flow_patch_workflow` 锁种升级 `768p + turbo_8` / `576p + latentUpscale` / `native_20`，上游 2K 资产与配音/BGM 100% 吃缓存跳过。
+  - **纯本机 FFmpeg 三轨后期母带与字幕硬烧（`video_concat`，零 GPU 成本）**：新增 `voice`（`audio`）与 `subtitles`（`text`）输入端口及 `originalAudioVolume` / `voiceVolume` 滑块，内置 **EBU R128 响度均衡**（`loudnessNormalize`）、对白自动 **BGM 侧链压低避让**（`bgmDucking` + `alimiter` 防爆音）与 **`.srt`/`.ass` / 内联 / 上游 SRT 字幕烧录**（`subtitlePath` / `subtitleText`，自动规范 ASS 样式与 CJK 字体回退）。
+  - **AI 导演弹窗升级**：新增「**配音方式**」（`独立配音` / `原生音画` / `仅配乐`）选择，配合「**关键帧先行**」与「**烧录字幕**」一键下发结构化导演指令。
 
 ---
 
@@ -78,7 +80,7 @@
   - **T4 显存/内存 Fail-Fast 拦截（`GPU_VRAM_OR_RAM_INSUFFICIENT`）**：前端节点与服务端预检均自动识别 `< 20 GB` 显存显卡（如 T4 16GB），运行 MiniMax-H3 前直接阻断并提示切换 L4 / A100 / G4，绝不空烧 Colab CU。
 
 ### 内置 AI 导演（`flow-director` Skill + 面板一键入口）
-- **零连线端到端出片**：点击侧边栏工作台中的「**AI 导演**」按钮（触发 `[google-flow-action:director]`），或直接在聊天栏说出一句话创意，即可一站式导演制作 **2D 动漫短剧**、**音乐 MV**、**舞蹈动作复刻**或**多镜头电影短片**，无需手动搭建 18 节点画布。
+- **零连线端到端出片**：点击侧边栏工作台中的「**AI 导演**」按钮（触发 `[google-flow-action:director]`），或直接在聊天栏说出一句话创意，即可一站式导演制作 **2D 动漫短剧**、**音乐 MV**、**舞蹈动作复刻**或**多镜头电影短片**，无需手动搭建 19 节点画布。
 - **五阶段引导式制片流水线**：锁定跨镜共享的视觉风格锚点与 `N × 5s` 分镜脚本 → 调用 `Nano Banana 3` 解耦生成 2K 角色多视角定妆表与纯空镜场景底图 → 自动组装 `N` 个独立 5 秒单窗 `minimax_h3_video` 节点 + `video_concat`（避免开源 `MiniMaxH3ContextWindows` 滑窗导致动作与对白复读），并外挂 `prompt` 与有序 `media` 节点 → 按需拉起 Colab GPU 渲染并在完工后自动释放 → 逐帧/音画质检，局部瑕疵通过 `flow_patch_workflow` 配合节点指纹缓存实现单段热修。
 
 ---
@@ -131,6 +133,7 @@
 | 节点 | 底层模型 / 引擎 | 推荐显卡 | T4 (16GB) 兼容性 |
 | :--- | :--- | :--- | :--- |
 | `minimax_h3_video` | **MiniMax-H3（首选视频）** — Ref2VA / FL2VA，24fps 音画同步 + 3D 潜空间 1.5× | G4 / A100 / L4（`>= 24GB`） | 不支持 — Fail-Fast 拦截（`GPU_VRAM_OR_RAM_INSUFFICIENT`） |
+| `voice_gen` | **Qwen3-TTS 1.7B** — VoiceDesign 捏声 + Base 自动克隆多角色配音与自动 SRT | T4 / L4 / A100 / G4 | 流畅 |
 | `motion_transfer` | **MiniMax-H3（默认）** · Wan 2.2 Animate-14B (FP8 Scaled / LightX2V) · SteadyDancer-14B | G4 / A100 / L4（`>= 24GB`） | Wan 2.2 自动切换 ONNX OpenPose 回退；MiniMax-H3 Fail-Fast |
 | `video_upscale` | Real-ESRGAN（通用 / 动漫 v3 / 动漫 6B）+ GPU RIFE 4.9 | T4 / L4 / A100 / G4 | 流畅 |
 | `bgm_gen` | **ACE-Step 1.5（默认）** · **DiffRhythm 2**（极速带歌词人声歌曲） | T4 / L4 / A100 / G4 | 流畅 |
@@ -242,7 +245,7 @@ agy-google-flow/
 │   ├── browser.mjs                 # Playwright Chromium 管理、登录认证、同步与远端删除
 │   ├── flow-driver.mjs             # Composer 自动化（生图/生视频/首尾帧/参考素材/配乐）
 │   ├── job-runner.mjs              # FIFO 串行任务队列与可配冷却间隔
-│   ├── workflow-schemas.mjs        # 18 节点、5 端口类型的 Zod 校验与 DAG 验证
+│   ├── workflow-schemas.mjs        # 19 节点、5 端口类型的 Zod 校验与 DAG 验证
 │   ├── workflow-presets.mjs        # 7 套内置创意工作流预设
 │   ├── workflow-layout.mjs         # 无碰撞分层 DAG 自动排版引擎
 │   ├── workflow-store.mjs          # 工作流/运行历史持久化、原子补丁与脱敏导入导出

@@ -63,6 +63,7 @@ import { SfxGenNode } from "./nodes/SfxGenNode";
 import { TtsLipsyncNode } from "./nodes/TtsLipsyncNode";
 import { VideoMattingNode } from "./nodes/VideoMattingNode";
 import { MiniMaxH3VideoNode } from "./nodes/MiniMaxH3VideoNode";
+import { VoiceGenNode } from "./nodes/VoiceGenNode";
 
 const NODE_TYPES: NodeTypes = {
   prompt: PromptNode as NodeTypes[string],
@@ -83,6 +84,7 @@ const NODE_TYPES: NodeTypes = {
   tts_lipsync: TtsLipsyncNode as NodeTypes[string],
   video_matting: VideoMattingNode as NodeTypes[string],
   minimax_h3_video: MiniMaxH3VideoNode as NodeTypes[string],
+  voice_gen: VoiceGenNode as NodeTypes[string],
 };
 
 const EDGE_TYPES: EdgeTypes = {

@@ -48,6 +48,8 @@ export const VideoConcatNode: React.FC<NodeProps<RfWorkflowNode>> = ({ id, data,
   );
   const bgmPath = typeof cfg.bgmPath === "string" ? cfg.bgmPath.trim() : "";
   const bgmVolume = Math.max(0, Math.min(2, Number(cfg.bgmVolume ?? 0.35)));
+  const originalAudioVolume = Math.max(0, Math.min(1, Number(cfg.originalAudioVolume ?? 1.0)));
+  const voiceVolume = Math.max(0, Math.min(2, Number(cfg.voiceVolume ?? 1.0)));
   const muteOriginalAudio = Boolean(cfg.muteOriginalAudio);
   const bgmFadeOut = Math.max(0, Math.min(5, Math.round(Number(cfg.bgmFadeOut ?? 1.0) * 10) / 10));
   const loudnessNormalize = Boolean(cfg.loudnessNormalize);
@@ -63,8 +65,21 @@ export const VideoConcatNode: React.FC<NodeProps<RfWorkflowNode>> = ({ id, data,
     handleType: "target",
     handleId: "bgm",
   });
+  const voiceConnections = useNodeConnections({
+    id,
+    handleType: "target",
+    handleId: "voice",
+  });
+  const subtitleConnections = useNodeConnections({
+    id,
+    handleType: "target",
+    handleId: "subtitles",
+  });
   const hasWiredBgm = bgmConnections.length > 0;
+  const hasWiredVoice = voiceConnections.length > 0;
+  const hasWiredSubtitles = subtitleConnections.length > 0;
   const hasAnyBgm = Boolean(bgmPath) || hasWiredBgm;
+  const hasAnyDialogueAudio = !muteOriginalAudio || hasWiredVoice;
 
   const nodeState = runtime.activeRun?.nodeStates?.[id];
   const outputVideoPath =
@@ -104,7 +119,9 @@ export const VideoConcatNode: React.FC<NodeProps<RfWorkflowNode>> = ({ id, data,
           label: t("wfConcatClipLabel", { n: slotDisplayNumber(slotId, idx) }),
           portType: "video" as const,
         })),
+        { id: "voice", label: t("wfPortVoice"), portType: "audio" as const },
         { id: "bgm", label: t("wfPortBgm"), portType: "audio" as const },
+        { id: "subtitles", label: t("wfPortSubtitles"), portType: "text" as const },
       ]}
       outputs={[{ id: "video", label: t("wfPortVideo"), portType: "video" }]}
     >
@@ -322,7 +339,64 @@ export const VideoConcatNode: React.FC<NodeProps<RfWorkflowNode>> = ({ id, data,
             <span>{t("wfConcatMuteOrig")}</span>
           </label>
 
-          {!muteOriginalAudio ? (
+          {hasWiredVoice ? (
+            <div className={!muteOriginalAudio ? "wf-field-row-2" : "wf-field"}>
+              <div className="wf-field">
+                <div className="row-between">
+                  <label>{t("wfConcatVoiceVolume")}</label>
+                  <span className="wf-mini-label tabular-nums">{Math.round(voiceVolume * 100)}%</span>
+                </div>
+                <input
+                  type="range"
+                  className="flow-range-slider"
+                  data-wf-concat-field="voiceVolume"
+                  min={0}
+                  max={200}
+                  step={5}
+                  value={Math.round(voiceVolume * 100)}
+                  disabled={runtime.isPreset}
+                  aria-label={t("wfConcatVoiceVolume")}
+                  onChange={(e) => {
+                    const nextVol = Math.max(0, Math.min(2, (Number(e.target.value) || 0) / 100));
+                    runtime.onUpdateNodeConfig(id, (prev) => ({
+                      ...prev,
+                      voiceVolume: Math.round(nextVol * 100) / 100,
+                    }));
+                  }}
+                />
+              </div>
+              {!muteOriginalAudio ? (
+                <div className="wf-field">
+                  <div className="row-between">
+                    <label>{t("wfConcatOrigVolume")}</label>
+                    <span className="wf-mini-label tabular-nums">
+                      {Math.round(originalAudioVolume * 100)}%
+                    </span>
+                  </div>
+                  <input
+                    type="range"
+                    className="flow-range-slider"
+                    data-wf-concat-field="originalAudioVolume"
+                    min={0}
+                    max={100}
+                    step={5}
+                    value={Math.round(originalAudioVolume * 100)}
+                    disabled={runtime.isPreset}
+                    aria-label={t("wfConcatOrigVolume")}
+                    onChange={(e) => {
+                      const nextVol = Math.max(0, Math.min(1, (Number(e.target.value) || 0) / 100));
+                      runtime.onUpdateNodeConfig(id, (prev) => ({
+                        ...prev,
+                        originalAudioVolume: Math.round(nextVol * 100) / 100,
+                      }));
+                    }}
+                  />
+                </div>
+              ) : null}
+            </div>
+          ) : null}
+
+          {hasAnyDialogueAudio ? (
             <label className="wf-checkbox-row">
               <input
                 type="checkbox"
@@ -341,7 +415,7 @@ export const VideoConcatNode: React.FC<NodeProps<RfWorkflowNode>> = ({ id, data,
             </label>
           ) : null}
 
-          {hasAnyBgm && !muteOriginalAudio ? (
+          {hasAnyBgm && hasAnyDialogueAudio ? (
             <label className="wf-checkbox-row">
               <input
                 type="checkbox"
@@ -364,7 +438,7 @@ export const VideoConcatNode: React.FC<NodeProps<RfWorkflowNode>> = ({ id, data,
         <div className="wf-field">
           <div className="row-between">
             <label>{t("wfConcatSubtitlesLabel")}</label>
-            {!subtitlePath && !hasInlineSubtitles ? (
+            {!hasWiredSubtitles && !subtitlePath && !hasInlineSubtitles ? (
               <>
                 <label
                   htmlFor={subtitleInputId}
@@ -396,7 +470,15 @@ export const VideoConcatNode: React.FC<NodeProps<RfWorkflowNode>> = ({ id, data,
             ) : null}
           </div>
 
-          {subtitlePath || hasInlineSubtitles ? (
+          {hasWiredSubtitles ? (
+            <div
+              className="wf-concat-slot-row"
+              data-wf-concat-wired-subtitles="true"
+            >
+              <FileText size={11} strokeWidth={2} aria-hidden="true" style={{ flexShrink: 0 }} />
+              <span className="wf-concat-slot-name">{t("wfConcatWiredSubtitles")}</span>
+            </div>
+          ) : subtitlePath || hasInlineSubtitles ? (
             <div
               className="wf-concat-slot-row"
               data-wf-concat-subtitle-active="true"

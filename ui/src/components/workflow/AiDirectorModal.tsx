@@ -21,6 +21,7 @@ export type DirectorProjectType =
   | "cinematic_short";
 
 export type DirectorAudioLang = "ja" | "zh" | "en" | "bgm_only";
+export type DirectorVoiceMode = "qwen_tts" | "h3_native" | "bgm_only";
 
 export interface AiDirectorRequest {
   projectType: DirectorProjectType;
@@ -28,6 +29,7 @@ export interface AiDirectorRequest {
   style: string;
   durationSec: number; // 5 | 10 | 15 | 20
   audioLang: DirectorAudioLang;
+  voiceMode: DirectorVoiceMode;
   upscale: boolean;
   keyframeFirst: boolean;
   burnSubtitles: boolean;
@@ -47,6 +49,7 @@ interface ProjectTypeMeta {
   Icon: React.FC<{ size?: number; strokeWidth?: number; "aria-hidden"?: boolean }>;
   defaultStyleKey: StylePresetKey;
   defaultAudio: DirectorAudioLang;
+  defaultVoiceMode: DirectorVoiceMode;
 }
 
 type StylePresetKey =
@@ -95,6 +98,7 @@ const PROJECT_TYPES: ProjectTypeMeta[] = [
     Icon: Sparkles,
     defaultStyleKey: "kyoani_2d",
     defaultAudio: "ja",
+    defaultVoiceMode: "qwen_tts",
   },
   {
     id: "music_mv",
@@ -102,6 +106,7 @@ const PROJECT_TYPES: ProjectTypeMeta[] = [
     Icon: Music,
     defaultStyleKey: "cyberpunk_neon",
     defaultAudio: "bgm_only",
+    defaultVoiceMode: "bgm_only",
   },
   {
     id: "motion_transfer",
@@ -109,6 +114,7 @@ const PROJECT_TYPES: ProjectTypeMeta[] = [
     Icon: Activity,
     defaultStyleKey: "kyoani_2d",
     defaultAudio: "bgm_only",
+    defaultVoiceMode: "bgm_only",
   },
   {
     id: "cinematic_short",
@@ -116,6 +122,7 @@ const PROJECT_TYPES: ProjectTypeMeta[] = [
     Icon: Video,
     defaultStyleKey: "live_35mm",
     defaultAudio: "zh",
+    defaultVoiceMode: "qwen_tts",
   },
 ];
 
@@ -198,6 +205,12 @@ const AUDIO_OPTIONS: Array<{ id: DirectorAudioLang; labelKey: I18nKey }> = [
   { id: "bgm_only", labelKey: "aiDirectorAudioBgm" },
 ];
 
+const VOICE_MODE_OPTIONS: Array<{ id: DirectorVoiceMode; labelKey: I18nKey }> = [
+  { id: "qwen_tts", labelKey: "aiDirectorVoiceQwenTts" },
+  { id: "h3_native", labelKey: "aiDirectorVoiceH3Native" },
+  { id: "bgm_only", labelKey: "aiDirectorVoiceBgmOnly" },
+];
+
 const PROJECT_TYPE_TITLE_KEY: Record<DirectorProjectType, I18nKey> = {
   anime_short: "aiDirectorTypeAnimeTitle",
   music_mv: "aiDirectorTypeMvTitle",
@@ -210,6 +223,12 @@ const AUDIO_LABEL_KEY: Record<DirectorAudioLang, I18nKey> = {
   zh: "aiDirectorAudioZh",
   en: "aiDirectorAudioEn",
   bgm_only: "aiDirectorAudioBgm",
+};
+
+const VOICE_MODE_LABEL_KEY: Record<DirectorVoiceMode, I18nKey> = {
+  qwen_tts: "aiDirectorVoiceQwenTts",
+  h3_native: "aiDirectorVoiceH3Native",
+  bgm_only: "aiDirectorVoiceBgmOnly",
 };
 
 function getStylePresetLabel(key: StylePresetKey, lang: UiLanguage): string {
@@ -227,6 +246,11 @@ function getDefaultAudioForType(type: DirectorProjectType): DirectorAudioLang {
   return meta.defaultAudio;
 }
 
+function getDefaultVoiceModeForType(type: DirectorProjectType): DirectorVoiceMode {
+  const meta = PROJECT_TYPES.find((p) => p.id === type) || PROJECT_TYPES[0];
+  return meta.defaultVoiceMode;
+}
+
 export function buildAiDirectorMessage(
   req: AiDirectorRequest,
   opts: { lang: UiLanguage }
@@ -235,6 +259,7 @@ export function buildAiDirectorMessage(
   const segments = Math.max(1, Math.round(req.durationSec / 5));
   const typeLabel = translate(opts.lang, PROJECT_TYPE_TITLE_KEY[req.projectType]);
   const audioLabel = translate(opts.lang, AUDIO_LABEL_KEY[req.audioLang]);
+  const voiceModeLabel = translate(opts.lang, VOICE_MODE_LABEL_KEY[req.voiceMode]);
   const cleanIdea = req.idea.trim();
   const cleanStyle =
     req.style.trim() ||
@@ -256,6 +281,7 @@ export function buildAiDirectorMessage(
         `Visual Style: ${cleanStyle}`,
         durationLine,
         `Dialogue & Audio: ${audioLabel} (${req.audioLang})`,
+        `Voice Mode: ${voiceModeLabel} (${req.voiceMode})`,
         `1080p Upscale: ${req.upscale ? "Yes (video_upscale)" : "No"}`,
         `Keyframe First: ${req.keyframeFirst ? "Yes (FL2VA)" : "No"}`,
         `Burn Subtitles: ${req.burnSubtitles ? "Yes (SRT/ASS)" : "No"}`,
@@ -267,6 +293,7 @@ export function buildAiDirectorMessage(
         `画风锁定: ${cleanStyle}`,
         durationLine,
         `对白与音频: ${audioLabel} (${req.audioLang})`,
+        `配音方式: ${voiceModeLabel} (${req.voiceMode})`,
         `1080p 超分: ${req.upscale ? "是 (video_upscale)" : "否"}`,
         `关键帧先行: ${req.keyframeFirst ? "是 (FL2VA)" : "否"}`,
         `烧录字幕: ${req.burnSubtitles ? "是 (SRT/ASS)" : "否"}`,
@@ -292,6 +319,8 @@ export const AiDirectorModal: React.FC<AiDirectorModalProps> = ({
   const [durationSec, setDurationSec] = React.useState<number>(15);
   const [audioLang, setAudioLang] = React.useState<DirectorAudioLang>("ja");
   const [audioTouched, setAudioTouched] = React.useState(false);
+  const [voiceMode, setVoiceMode] = React.useState<DirectorVoiceMode>("qwen_tts");
+  const [voiceModeTouched, setVoiceModeTouched] = React.useState(false);
   const [upscale, setUpscale] = React.useState(false);
   const [keyframeFirst, setKeyframeFirst] = React.useState(false);
   const [burnSubtitles, setBurnSubtitles] = React.useState(false);
@@ -327,8 +356,11 @@ export const AiDirectorModal: React.FC<AiDirectorModalProps> = ({
       if (!audioTouched) {
         setAudioLang(getDefaultAudioForType(nextType));
       }
+      if (!voiceModeTouched) {
+        setVoiceMode(getDefaultVoiceModeForType(nextType));
+      }
     },
-    [audioTouched, lang, styleTouched]
+    [audioTouched, lang, styleTouched, voiceModeTouched]
   );
 
   const handleSubmit = React.useCallback(async () => {
@@ -343,6 +375,7 @@ export const AiDirectorModal: React.FC<AiDirectorModalProps> = ({
         style: style.trim(),
         durationSec,
         audioLang,
+        voiceMode,
         upscale,
         keyframeFirst,
         burnSubtitles,
@@ -368,6 +401,7 @@ export const AiDirectorModal: React.FC<AiDirectorModalProps> = ({
     projectType,
     style,
     upscale,
+    voiceMode,
   ]);
 
   const starters = lang === "en" ? STARTER_CHIPS[projectType].en : STARTER_CHIPS[projectType].zh;
@@ -571,6 +605,9 @@ export const AiDirectorModal: React.FC<AiDirectorModalProps> = ({
                     onClick={() => {
                       setAudioLang(opt.id);
                       setAudioTouched(true);
+                      if (!voiceModeTouched) {
+                        setVoiceMode(opt.id === "bgm_only" ? "bgm_only" : "qwen_tts");
+                      }
                     }}
                   >
                     {t(opt.labelKey)}
@@ -578,6 +615,36 @@ export const AiDirectorModal: React.FC<AiDirectorModalProps> = ({
                 );
               })}
             </div>
+          </div>
+        </div>
+
+        {/* Voice Mode */}
+        <div className="ai-director-section">
+          <div className="ai-director-section-label">{t("aiDirectorVoiceModeLabel")}</div>
+          <div
+            className="ai-director-pill-group ai-director-pill-group-3"
+            role="group"
+            aria-label={t("aiDirectorVoiceModeLabel")}
+          >
+            {VOICE_MODE_OPTIONS.map((opt) => {
+              const active = voiceMode === opt.id;
+              return (
+                <button
+                  key={opt.id}
+                  type="button"
+                  className={cn("ai-director-pill", active && "active")}
+                  data-director-voice-mode={opt.id}
+                  aria-pressed={active}
+                  disabled={isBusy}
+                  onClick={() => {
+                    setVoiceMode(opt.id);
+                    setVoiceModeTouched(true);
+                  }}
+                >
+                  {t(opt.labelKey)}
+                </button>
+              );
+            })}
           </div>
         </div>
 

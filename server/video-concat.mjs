@@ -411,7 +411,8 @@ function resolveTargetDimensions(metas) {
 
 /**
  * Build ffmpeg filter_complex arguments for normalized concat or xfade/acrossfade transitions,
- * optional per-clip EBU R128 loudness normalization, BGM sidechain ducking, and ASS subtitle burn-in.
+ * optional 3-track audio mastering (voice foreground + original audio + BGM), EBU R128 loudness
+ * normalization, BGM sidechain ducking, and ASS subtitle burn-in.
  */
 export function buildConcatFilterComplex(
   metas,
@@ -421,6 +422,9 @@ export function buildConcatFilterComplex(
     hasBgm = false,
     bgmVolume = 0.35,
     muteOriginalAudio = false,
+    originalAudioVolume = 1.0,
+    hasVoice = false,
+    voiceVolume = 1.0,
     bgmFadeOut = 1.0,
     loudnessNormalize = false,
     bgmDucking = false,
@@ -433,15 +437,24 @@ export function buildConcatFilterComplex(
   // Preserve source FPS when known (e.g. 16fps motion_transfer segments for downstream RIFE),
   // falling back to 30fps only when FPS cannot be probed.
   const targetFps = firstWithFps ? Math.round(firstWithFps.fps * 1000) / 1000 : 30;
-  const anyOriginalAudio = !muteOriginalAudio && metas.some((m) => m.hasAudio);
-  const effLoudnorm = Boolean(loudnessNormalize) && !muteOriginalAudio;
-  const effBgmDucking = Boolean(bgmDucking) && hasBgm && !muteOriginalAudio && anyOriginalAudio;
+  const clampedOrigVol = Math.max(
+    0,
+    Math.min(2, Number.isFinite(Number(originalAudioVolume)) ? Number(originalAudioVolume) : 1.0)
+  );
+  const clampedVoiceVol = Math.max(
+    0,
+    Math.min(2, Number.isFinite(Number(voiceVolume)) ? Number(voiceVolume) : 1.0)
+  );
+  const anyOriginalAudio = !muteOriginalAudio && clampedOrigVol > 0 && metas.some((m) => m.hasAudio);
+  const effOrigLoudnorm = Boolean(loudnessNormalize) && !hasVoice && anyOriginalAudio;
+  const effVoiceLoudnorm = Boolean(loudnessNormalize) && Boolean(hasVoice);
+  const effBgmDucking = Boolean(bgmDucking) && Boolean(hasBgm) && (Boolean(hasVoice) || anyOriginalAudio);
   const cleanAssPath = String(assFilePath || "").trim();
   const hasAss = Boolean(cleanAssPath);
   const videoPreSubLabel = hasAss ? "[vpre_sub]" : "[vout]";
 
   const filters = [];
-  const origAudioLabel = hasBgm && anyOriginalAudio ? "[aorig]" : "[aout]";
+  const origAudioLabel = anyOriginalAudio && (hasBgm || hasVoice) ? "[aorig]" : "[aout]";
   const effTransition = normalizeTransition(transition);
   const canXfade =
     n >= 2 &&
@@ -450,13 +463,17 @@ export function buildConcatFilterComplex(
 
   let effectiveTransition = "none";
   let effectiveDuration = 0;
-  let totalVideoDuration = metas.every((m) => typeof m.duration === "number" && m.duration > 0)
-    ? metas.reduce((acc, m) => acc + m.duration, 0)
+  let totalVideoDuration = metas.every((m) => typeof m.duration === "number" && Number.isFinite(m.duration) && m.duration > 0)
+    ? Number(metas.reduce((acc, m) => acc + m.duration, 0).toFixed(3))
     : null;
 
-  const loudnormSuffix = effLoudnorm
+  const origLoudnormSuffix = effOrigLoudnorm
     ? ",loudnorm=I=-16:TP=-1.5:LRA=11,aformat=sample_fmts=fltp:sample_rates=44100:channel_layouts=stereo"
     : "";
+  const origVolSuffix =
+    hasVoice || Math.abs(clampedOrigVol - 1.0) > 1e-6
+      ? `,volume=${clampedOrigVol.toFixed(2)}`
+      : "";
 
   if (n === 1) {
     filters.push(
@@ -464,7 +481,7 @@ export function buildConcatFilterComplex(
     );
     if (anyOriginalAudio) {
       filters.push(
-        `[0:a]aformat=sample_fmts=fltp:sample_rates=44100:channel_layouts=stereo,asetpts=PTS-STARTPTS${loudnormSuffix}${origAudioLabel}`
+        `[0:a]aformat=sample_fmts=fltp:sample_rates=44100:channel_layouts=stereo,asetpts=PTS-STARTPTS${origLoudnormSuffix}${origVolSuffix}${origAudioLabel}`
       );
     }
   } else {
@@ -475,7 +492,7 @@ export function buildConcatFilterComplex(
       if (anyOriginalAudio) {
         if (metas[i].hasAudio) {
           filters.push(
-            `[${i}:a]aformat=sample_fmts=fltp:sample_rates=44100:channel_layouts=stereo,asetpts=PTS-STARTPTS${loudnormSuffix}[a${i}]`
+            `[${i}:a]aformat=sample_fmts=fltp:sample_rates=44100:channel_layouts=stereo,asetpts=PTS-STARTPTS${origLoudnormSuffix}${origVolSuffix}[a${i}]`
           );
         } else {
           const dur = metas[i].duration && metas[i].duration > 0 ? metas[i].duration.toFixed(3) : "5.000";
@@ -531,9 +548,79 @@ export function buildConcatFilterComplex(
     filters.push(`${videoPreSubLabel}ass=filename='${escapeFfmpegFilterPath(cleanAssPath)}'[vout]`);
   }
 
+  const voiceIdx = hasVoice ? n : -1;
+  const bgmIdx = hasBgm ? (hasVoice ? n + 1 : n) : -1;
+
   let audioMap = anyOriginalAudio ? "[aout]" : null;
-  if (hasBgm) {
-    const bgmIdx = n;
+
+  if (hasVoice) {
+    const voiceChain = [
+      `[${voiceIdx}:a]aformat=sample_fmts=fltp:sample_rates=44100:channel_layouts=stereo`,
+      "asetpts=PTS-STARTPTS",
+    ];
+    if (effVoiceLoudnorm) {
+      voiceChain.push(
+        "loudnorm=I=-16:TP=-1.5:LRA=11",
+        "aformat=sample_fmts=fltp:sample_rates=44100:channel_layouts=stereo"
+      );
+    }
+    if (Math.abs(clampedVoiceVol - 1.0) > 1e-6) {
+      voiceChain.push(`volume=${clampedVoiceVol.toFixed(2)}`);
+    }
+    if (totalVideoDuration && totalVideoDuration > 0) {
+      voiceChain.push("apad", `atrim=0:${totalVideoDuration.toFixed(3)}`, "asetpts=PTS-STARTPTS");
+    }
+
+    const mixOtherStreams = [];
+    if (anyOriginalAudio) {
+      mixOtherStreams.push(origAudioLabel);
+    }
+
+    if (hasBgm) {
+      const clampedVol = Math.max(0, Math.min(2, Number.isFinite(Number(bgmVolume)) ? Number(bgmVolume) : 0.35));
+      const bgmChain = [
+        `[${bgmIdx}:a]aformat=sample_fmts=fltp:sample_rates=44100:channel_layouts=stereo`,
+        `volume=${clampedVol.toFixed(2)}`,
+      ];
+      if (totalVideoDuration && totalVideoDuration > 0) {
+        bgmChain.push(`atrim=0:${totalVideoDuration.toFixed(3)}`);
+        const reqFade = Math.max(0, Math.min(5, Number.isFinite(Number(bgmFadeOut)) ? Number(bgmFadeOut) : 1.0));
+        const effFade = Math.min(reqFade, Number((totalVideoDuration * 0.5).toFixed(3)));
+        if (effFade >= 0.05) {
+          const fadeStart = Math.max(0, Number((totalVideoDuration - effFade).toFixed(3)));
+          bgmChain.push(`afade=t=out:st=${fadeStart.toFixed(3)}:d=${effFade.toFixed(3)}`);
+        }
+      }
+      bgmChain.push("asetpts=PTS-STARTPTS");
+      filters.push(`${voiceChain.join(",")}[avoice]`);
+      filters.push(`${bgmChain.join(",")}[abgm]`);
+
+      if (effBgmDucking) {
+        filters.push("[avoice]asplit=2[avoice_mix][avoice_sc]");
+        filters.push(
+          "[abgm][avoice_sc]sidechaincompress=threshold=0.04:ratio=6:attack=30:release=350[abgm_duck]"
+        );
+        const mixInputs = ["[avoice_mix]", ...mixOtherStreams, "[abgm_duck]"];
+        filters.push(
+          `${mixInputs.join("")}amix=inputs=${mixInputs.length}:duration=first:dropout_transition=2:normalize=0,alimiter=limit=0.95[aout]`
+        );
+      } else {
+        const mixInputs = ["[avoice]", ...mixOtherStreams, "[abgm]"];
+        filters.push(
+          `${mixInputs.join("")}amix=inputs=${mixInputs.length}:duration=first:dropout_transition=2:normalize=0,alimiter=limit=0.95[aout]`
+        );
+      }
+    } else if (mixOtherStreams.length > 0) {
+      filters.push(`${voiceChain.join(",")}[avoice]`);
+      const mixInputs = ["[avoice]", ...mixOtherStreams];
+      filters.push(
+        `${mixInputs.join("")}amix=inputs=${mixInputs.length}:duration=first:dropout_transition=2:normalize=0,alimiter=limit=0.95[aout]`
+      );
+    } else {
+      filters.push(`${voiceChain.join(",")}[aout]`);
+    }
+    audioMap = "[aout]";
+  } else if (hasBgm) {
     const clampedVol = Math.max(0, Math.min(2, Number.isFinite(Number(bgmVolume)) ? Number(bgmVolume) : 0.35));
     const bgmChain = [
       `[${bgmIdx}:a]aformat=sample_fmts=fltp:sample_rates=44100:channel_layouts=stereo`,
@@ -577,6 +664,7 @@ export function buildConcatFilterComplex(
     audioMap,
     effectiveTransition,
     effectiveDuration,
+    totalVideoDuration,
   };
 }
 
@@ -597,6 +685,9 @@ export async function concatVideos({
   bgmPath = "",
   bgmVolume = 0.35,
   muteOriginalAudio = false,
+  originalAudioVolume = 1.0,
+  voicePath = "",
+  voiceVolume = 1.0,
   bgmFadeOut = 1.0,
   loudnessNormalize = false,
   bgmDucking = false,
@@ -612,6 +703,21 @@ export async function concatVideos({
     throw new FlowStoreError("NOT_FOUND", `找不到背景音乐文件：${resolvedBgm}`);
   }
   const hasBgm = Boolean(resolvedBgm);
+
+  const resolvedVoice = String(voicePath || "").trim() ? path.resolve(String(voicePath).trim()) : "";
+  if (resolvedVoice && !fs.existsSync(resolvedVoice)) {
+    throw new FlowStoreError("NOT_FOUND", `找不到配音音频文件：${resolvedVoice}`);
+  }
+  const hasVoice = Boolean(resolvedVoice);
+
+  const clampedOrigVol = Math.max(
+    0,
+    Math.min(2, Number.isFinite(Number(originalAudioVolume)) ? Number(originalAudioVolume) : 1.0)
+  );
+  const clampedVoiceVol = Math.max(
+    0,
+    Math.min(2, Number.isFinite(Number(voiceVolume)) ? Number(voiceVolume) : 1.0)
+  );
 
   const cleanSubPath = String(subtitlePath || "").trim();
   const cleanSubText = String(subtitleText || "");
@@ -664,13 +770,15 @@ export async function concatVideos({
   if (
     videoPaths.length < 2 &&
     !hasBgm &&
+    !hasVoice &&
     !muteOriginalAudio &&
     !loudnessNormalize &&
-    !hasSubtitleInput
+    !hasSubtitleInput &&
+    Math.abs(clampedOrigVol - 1.0) <= 1e-6
   ) {
     throw new FlowStoreError(
       "INVALID_ARGUMENT",
-      "未提供背景音乐、字幕或响度均衡时，视频拼接节点至少需要 2 个有效的输入视频。"
+      "未提供背景音乐、配音、字幕或响度均衡时，视频拼接节点至少需要 2 个有效的输入视频。"
     );
   }
   const resolvedInputs = videoPaths.map((p) => {
@@ -707,15 +815,20 @@ export async function concatVideos({
     );
   }
   const hasSubtitles = Boolean(assContent);
-  const anyOriginalAudio = !muteOriginalAudio && metas.some((m) => m.hasAudio);
-  const needsLoudnorm = Boolean(loudnessNormalize) && anyOriginalAudio;
-  const needsBgmDucking = Boolean(bgmDucking) && hasBgm && anyOriginalAudio;
+  const anyClipHasAudio = metas.some((m) => m.hasAudio);
+  const anyOriginalAudio = !muteOriginalAudio && clampedOrigVol > 0 && anyClipHasAudio;
+  const origAudioVolumeModified =
+    !muteOriginalAudio && anyClipHasAudio && Math.abs(clampedOrigVol - 1.0) > 1e-6;
+  const needsLoudnorm = Boolean(loudnessNormalize) && (hasVoice || anyOriginalAudio);
+  const needsBgmDucking = Boolean(bgmDucking) && hasBgm && (hasVoice || anyOriginalAudio);
 
-  // Fast path: lossless stream copy when no transition, no BGM, no mastering, no subtitles, and specs match
+  // Fast path: lossless stream copy when no transition, no BGM/voice, no mastering, no subtitles, and specs match
   // (also supports muteOriginalAudio=true via `-c:v copy -an` so 16fps segments stay lossless)
   if (
     effTransition === "none" &&
     !hasBgm &&
+    !hasVoice &&
+    !origAudioVolumeModified &&
     !needsLoudnorm &&
     !needsBgmDucking &&
     !hasSubtitles &&
@@ -794,6 +907,9 @@ export async function concatVideos({
       hasBgm,
       bgmVolume,
       muteOriginalAudio,
+      originalAudioVolume: clampedOrigVol,
+      hasVoice,
+      voiceVolume: clampedVoiceVol,
       bgmFadeOut,
       loudnessNormalize,
       bgmDucking,
@@ -803,6 +919,9 @@ export async function concatVideos({
     const args = ["-hide_banner", "-loglevel", "error", "-y"];
     for (const vp of resolvedInputs) {
       args.push("-i", vp);
+    }
+    if (hasVoice) {
+      args.push("-i", resolvedVoice);
     }
     if (hasBgm) {
       args.push("-stream_loop", "-1", "-i", resolvedBgm);
@@ -824,7 +943,7 @@ export async function concatVideos({
     );
     if (plan.audioMap) {
       args.push("-c:a", "aac", "-b:a", "192k");
-      if (hasBgm) {
+      if (hasBgm && !(plan.totalVideoDuration > 0)) {
         args.push("-shortest");
       }
     } else {

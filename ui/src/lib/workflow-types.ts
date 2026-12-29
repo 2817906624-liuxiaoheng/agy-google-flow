@@ -29,7 +29,8 @@ export type WorkflowNodeType =
   | "sfx_gen"
   | "tts_lipsync"
   | "video_matting"
-  | "minimax_h3_video";
+  | "minimax_h3_video"
+  | "voice_gen";
 
 export type WorkflowRunStatus =
   | "queued"
@@ -137,6 +138,8 @@ export interface VideoConcatNodeConfig {
   bgmPath?: string;
   bgmPlaceholderFilename?: string;
   bgmVolume?: number;
+  originalAudioVolume?: number;
+  voiceVolume?: number;
   muteOriginalAudio?: boolean;
   bgmFadeOut?: number;
   loudnessNormalize?: boolean;
@@ -247,6 +250,47 @@ export interface VideoMattingNodeConfig {
   refineEdges: boolean;
 }
 
+export type VoiceGenMode = "single" | "script";
+export type VoiceGenLanguage = "auto" | "zh" | "ja" | "en" | "ko";
+
+export interface VoiceGenCharacterCard {
+  id: string;
+  name: string;
+  language?: VoiceGenLanguage;
+  instruct: string;
+  refAudioPath: string;
+  refAudioPlaceholderFilename?: string;
+  refText: string;
+  sampleText: string;
+}
+
+export interface VoiceGenScriptLine {
+  clipIndex: number;
+  offsetSec: number;
+  startSec?: number | null;
+  character: string;
+  text: string;
+  instruct: string;
+}
+
+export interface VoiceGenNodeConfig {
+  mode: VoiceGenMode;
+  language: VoiceGenLanguage;
+  text: string;
+  voiceInstruct: string;
+  refAudioPath: string;
+  refAudioPlaceholderFilename?: string;
+  refText: string;
+  clipDurationSec: number;
+  characters: VoiceGenCharacterCard[];
+  lines: VoiceGenScriptLine[];
+  speed: number;
+  generateSubtitles: boolean;
+  speakerPrefixInSubtitles: boolean;
+  fitToClipSlot: boolean;
+  seed: number | null;
+}
+
 export type WorkflowNodeConfig =
   | PromptNodeConfig
   | TemplateNodeConfig
@@ -265,7 +309,8 @@ export type WorkflowNodeConfig =
   | SfxGenNodeConfig
   | TtsLipsyncNodeConfig
   | VideoMattingNodeConfig
-  | MinimaxH3VideoNodeConfig;
+  | MinimaxH3VideoNodeConfig
+  | VoiceGenNodeConfig;
 
 export interface WorkflowNodeData extends Record<string, unknown> {
   label?: string;

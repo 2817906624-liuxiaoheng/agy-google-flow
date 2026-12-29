@@ -47,6 +47,7 @@ const REMOTE_NODE_TYPES = new Set([
   "minimax_h3_video",
   "sfx_gen",
   "tts_lipsync",
+  "voice_gen",
   "video_matting",
 ]);
 
@@ -215,7 +216,12 @@ function resolveRemoteArtifactExt(taskType, outputMeta, kind = "primary") {
       return REMOTE_EXT_BY_MIME[mime];
     }
   }
-  if (kind === "audio" || taskType === "bgm_gen" || taskType === "sfx_gen") {
+  if (
+    kind === "audio" ||
+    taskType === "bgm_gen" ||
+    taskType === "sfx_gen" ||
+    taskType === "voice_gen"
+  ) {
     return ".wav";
   }
   return ".mp4";
@@ -225,7 +231,11 @@ function sha256Json(value) {
   return crypto.createHash("sha256").update(JSON.stringify(value)).digest("hex");
 }
 
-function canonicalizeConfigForFingerprint(nodeType, rawConfig, { hasWiredBgm = false } = {}) {
+function canonicalizeConfigForFingerprint(
+  nodeType,
+  rawConfig,
+  { hasWiredBgm = false, hasWiredVoice = false, hasWiredSubtitles = false } = {}
+) {
   const cfg = rawConfig && typeof rawConfig === "object" ? { ...rawConfig } : {};
   if (nodeType === "video_gen") {
     // Keep cache fingerprint 100% backward-compatible with pre-musicPrompt runs when empty
@@ -237,6 +247,7 @@ function canonicalizeConfigForFingerprint(nodeType, rawConfig, { hasWiredBgm = f
   } else if (nodeType === "video_concat") {
     // Omit new BGM fields when BGM (file or wired port) is unused and original audio is not muted
     const hasBgm = Boolean(String(cfg.bgmPath || "").trim()) || Boolean(hasWiredBgm);
+    const hasVoice = Boolean(hasWiredVoice);
     const muteOrig = Boolean(cfg.muteOriginalAudio);
     if (!hasBgm && !muteOrig) {
       delete cfg.bgmPath;
@@ -245,29 +256,54 @@ function canonicalizeConfigForFingerprint(nodeType, rawConfig, { hasWiredBgm = f
       delete cfg.muteOriginalAudio;
       delete cfg.bgmFadeOut;
     }
+    const rawOrigVol = cfg.originalAudioVolume;
+    const origVol =
+      rawOrigVol !== null && rawOrigVol !== undefined && rawOrigVol !== "" && Number.isFinite(Number(rawOrigVol))
+        ? Math.max(0, Math.min(2, Math.round(Number(rawOrigVol) * 100) / 100))
+        : 1.0;
+    if (muteOrig || Math.abs(origVol - 1.0) <= 1e-6) {
+      delete cfg.originalAudioVolume;
+    } else {
+      cfg.originalAudioVolume = origVol;
+    }
+    const rawVoiceVol = cfg.voiceVolume;
+    const voiceVol =
+      rawVoiceVol !== null && rawVoiceVol !== undefined && rawVoiceVol !== "" && Number.isFinite(Number(rawVoiceVol))
+        ? Math.max(0, Math.min(2, Math.round(Number(rawVoiceVol) * 100) / 100))
+        : 1.0;
+    if (!hasVoice) {
+      delete cfg.voiceVolume;
+    } else {
+      cfg.voiceVolume = voiceVol;
+    }
     // Omit default/empty audio mastering & subtitle fields to preserve legacy fingerprints
-    if (!cfg.loudnessNormalize || muteOrig) {
+    if (!cfg.loudnessNormalize || (!hasVoice && muteOrig)) {
       delete cfg.loudnessNormalize;
     } else {
       cfg.loudnessNormalize = true;
     }
-    if (!cfg.bgmDucking || !hasBgm || muteOrig) {
+    if (!cfg.bgmDucking || !hasBgm || (!hasVoice && muteOrig)) {
       delete cfg.bgmDucking;
     } else {
       cfg.bgmDucking = true;
     }
     delete cfg.subtitlePlaceholderFilename;
-    const cleanSubPath = String(cfg.subtitlePath || "").trim();
-    if (!cleanSubPath) {
+    if (hasWiredSubtitles) {
       delete cfg.subtitlePath;
-    } else {
-      cfg.subtitlePath = cleanSubPath;
-    }
-    const cleanSubText = String(cfg.subtitleText || "");
-    if (!cleanSubText.trim()) {
       delete cfg.subtitleText;
     } else {
-      cfg.subtitleText = cleanSubText;
+      const cleanSubPath = String(cfg.subtitlePath || "").trim();
+      if (!cleanSubPath) {
+        delete cfg.subtitlePath;
+      } else {
+        cfg.subtitlePath = cleanSubPath;
+      }
+      const cleanSubText = String(cfg.subtitleText || "");
+      if (!cleanSubText.trim()) {
+        delete cfg.subtitleText;
+      } else {
+        cfg.subtitleText = cleanSubText;
+      }
     }
   } else if (nodeType === "video_upscale") {
     // Keep cache fingerprint backward-compatible for targetFps="keep" & general preset,
@@ -524,6 +560,66 @@ function canonicalizeConfigForFingerprint(nodeType, rawConfig, { hasWiredBgm = f
       precompress: cfg.precompress !== false,
       seed: cfg.seed ?? null,
     };
+  } else if (nodeType === "voice_gen") {
+    const mode = cfg.mode === "script" ? "script" : "single";
+    const language = ["auto", "zh", "ja", "en", "ko"].includes(String(cfg.language || ""))
+      ? String(cfg.language)
+      : "zh";
+    const rawSpeed = cfg.speed;
+    const speed =
+      rawSpeed !== null && rawSpeed !== undefined && rawSpeed !== "" && Number.isFinite(Number(rawSpeed))
+        ? Math.max(0.5, Math.min(2.0, Math.round(Number(rawSpeed) * 100) / 100))
+        : 1.0;
+    const rawClipDur = cfg.clipDurationSec;
+    const clipDurationSec =
+      rawClipDur !== null && rawClipDur !== undefined && rawClipDur !== "" && Number.isFinite(Number(rawClipDur))
+        ? Math.max(1, Math.min(60, Math.round(Number(rawClipDur) * 100) / 100))
+        : 5.17;
+    const base = {
+      mode,
+      language,
+      speed,
+      generateSubtitles: cfg.generateSubtitles !== false,
+      seed: cfg.seed ?? null,
+    };
+    if (mode === "single") {
+      return {
+        ...base,
+        text: String(cfg.text || "").trim(),
+        voiceInstruct: String(cfg.voiceInstruct || "").trim(),
+        refText: String(cfg.refText || "").trim(),
+      };
+    }
+    const characters = Array.isArray(cfg.characters)
+      ? cfg.characters.map((ch) => ({
+          id: String(ch?.id || "").trim(),
+          name: String(ch?.name || "").trim(),
+          ...(ch?.language ? { language: String(ch.language) } : {}),
+          instruct: String(ch?.instruct || "").trim(),
+          refText: String(ch?.refText || "").trim(),
+          sampleText: String(ch?.sampleText || "").trim(),
+        }))
+      : [];
+    const lines = Array.isArray(cfg.lines)
+      ? cfg.lines.map((ln) => ({
+          clipIndex: Number(ln?.clipIndex || 1),
+          offsetSec: Number.isFinite(Number(ln?.offsetSec)) ? Number(ln.offsetSec) : 0.25,
+          ...(ln?.startSec !== null && ln?.startSec !== undefined
+            ? { startSec: Number(ln.startSec) }
+            : {}),
+          character: String(ln?.character || "").trim(),
+          text: String(ln?.text || "").trim(),
+          instruct: String(ln?.instruct || "").trim(),
+        }))
+      : [];
+    return {
+      ...base,
+      clipDurationSec,
+      speakerPrefixInSubtitles: cfg.speakerPrefixInSubtitles !== false,
+      fitToClipSlot: cfg.fitToClipSlot !== false,
+      characters,
+      lines,
+    };
   }
   return cfg;
 }
@@ -592,6 +688,7 @@ function getOutputFilePaths(nodeType, outputs) {
       break;
     case "bgm_gen":
     case "sfx_gen":
+    case "voice_gen":
       pushStr(outputs.audio);
       break;
     case "output":
@@ -1026,6 +1123,13 @@ export class FlowWorkflowRunner {
       };
     });
 
+    const hasWiredBgm =
+      node.type === "video_concat" && incoming.some((e) => e.targetHandle === "bgm");
+    const hasWiredVoice =
+      node.type === "video_concat" && incoming.some((e) => e.targetHandle === "voice");
+    const hasWiredSubtitles =
+      node.type === "video_concat" && incoming.some((e) => e.targetHandle === "subtitles");
+
     let fileMeta;
     if (node.type === "video_input") {
       const rawVideoPath = String(node.data?.config?.videoPath || "").trim();
@@ -1052,7 +1156,55 @@ export class FlowWorkflowRunner {
           fileMeta = { refAudioMissing: true };
         }
       }
-    } else if (node.type === "video_concat") {
+    } else if (node.type === "voice_gen") {
+      const vCfg = node.data?.config || {};
+      const vMode = vCfg.mode === "script" ? "script" : "single";
+      const vFileMeta = {};
+      if (vMode === "single") {
+        const hasWiredAudio = incoming.some((e) => e.targetHandle === "refAudio");
+        const rawRefAudio = String(vCfg.refAudioPath || "").trim();
+        if (!hasWiredAudio && rawRefAudio) {
+          try {
+            const absRef = path.resolve(rawRefAudio);
+            const st = fs.statSync(absRef);
+            if (st.isFile()) {
+              vFileMeta.refAudio = {
+                name: path.basename(absRef),
+                size: st.size,
+                mtimeMs: st.mtimeMs,
+              };
+            }
+          } catch {
+            vFileMeta.refAudio = { missing: true };
+          }
+        }
+      } else if (Array.isArray(vCfg.characters)) {
+        const charRefs = {};
+        for (let idx = 0; idx < vCfg.characters.length; idx += 1) {
+          const rawChRef = String(vCfg.characters[idx]?.refAudioPath || "").trim();
+          if (!rawChRef) continue;
+          try {
+            const absChRef = path.resolve(rawChRef);
+            const st = fs.statSync(absChRef);
+            if (st.isFile()) {
+              charRefs[idx] = {
+                name: path.basename(absChRef),
+                size: st.size,
+                mtimeMs: st.mtimeMs,
+              };
+            }
+          } catch {
+            charRefs[idx] = { missing: true };
+          }
+        }
+        if (Object.keys(charRefs).length > 0) {
+          vFileMeta.characterRefAudios = charRefs;
+        }
+      }
+      if (Object.keys(vFileMeta).length > 0) {
+        fileMeta = vFileMeta;
+      }
+    } else if (node.type === "video_concat" && !hasWiredSubtitles) {
       const rawSubPath = String(node.data?.config?.subtitlePath || "").trim();
       if (rawSubPath) {
         if (rawSubPath.includes("\0")) {
@@ -1091,11 +1243,13 @@ export class FlowWorkflowRunner {
       }
     }
 
-    const hasWiredBgm =
-      node.type === "video_concat" && incoming.some((e) => e.targetHandle === "bgm");
     const payload = {
       type: node.type,
-      config: canonicalizeConfigForFingerprint(node.type, node.data?.config, { hasWiredBgm }),
+      config: canonicalizeConfigForFingerprint(node.type, node.data?.config, {
+        hasWiredBgm,
+        hasWiredVoice,
+        hasWiredSubtitles,
+      }),
       inputs: inputBindings,
       ...(fileMeta !== undefined ? { fileMeta } : {}),
     };
@@ -1403,28 +1557,52 @@ export class FlowWorkflowRunner {
       const wiredBgm = typeof wiredBgmRaw === "string" ? wiredBgmRaw.trim() : "";
       const cfgBgm = typeof cfg.bgmPath === "string" ? cfg.bgmPath.trim() : "";
       const effectiveBgmPath = wiredBgm || cfgBgm;
+
+      const { value: wiredVoiceRaw } = getSingleInput("voice");
+      const wiredVoice = typeof wiredVoiceRaw === "string" ? wiredVoiceRaw.trim() : "";
+      let validatedVoicePath = "";
+      if (wiredVoice) {
+        validatedVoicePath = assertValidLocalFile(
+          wiredVoice,
+          "配音音频",
+          SUPPORTED_AUDIO_INPUT_EXTS
+        ).absPath;
+      }
+
       const muteOriginalAudio = Boolean(cfg.muteOriginalAudio);
+      const originalAudioVolume = cfg.originalAudioVolume ?? 1.0;
+      const voiceVolume = cfg.voiceVolume ?? 1.0;
       const loudnessNormalize = Boolean(cfg.loudnessNormalize);
       const bgmDucking = Boolean(cfg.bgmDucking);
+
+      const { edge: wiredSubtitlesEdge, value: wiredSubtitlesRaw } = getSingleInput("subtitles");
+      const hasWiredSubtitles = Boolean(wiredSubtitlesEdge);
+      const wiredSubtitles = typeof wiredSubtitlesRaw === "string" ? wiredSubtitlesRaw : "";
       const rawSubtitlePath = typeof cfg.subtitlePath === "string" ? cfg.subtitlePath.trim() : "";
-      const subtitleText = typeof cfg.subtitleText === "string" ? cfg.subtitleText : "";
+      const cfgSubtitleText = typeof cfg.subtitleText === "string" ? cfg.subtitleText : "";
 
       let validatedSubtitlePath = "";
-      if (rawSubtitlePath) {
-        const subInfo = assertValidLocalFile(
-          rawSubtitlePath,
-          "字幕",
-          SUPPORTED_SUBTITLE_INPUT_EXTS
-        );
-        if (subInfo.size > SUBTITLE_MAX_BYTES) {
-          throw new FlowStoreError(
-            "INVALID_ARGUMENT",
-            `字幕文件超过 ${Math.round(SUBTITLE_MAX_BYTES / (1024 * 1024))} MiB 大小上限：${subInfo.absPath}`
+      let effectiveSubtitleText = "";
+      if (hasWiredSubtitles) {
+        effectiveSubtitleText = wiredSubtitles.trim();
+      } else {
+        if (rawSubtitlePath) {
+          const subInfo = assertValidLocalFile(
+            rawSubtitlePath,
+            "字幕",
+            SUPPORTED_SUBTITLE_INPUT_EXTS
           );
+          if (subInfo.size > SUBTITLE_MAX_BYTES) {
+            throw new FlowStoreError(
+              "INVALID_ARGUMENT",
+              `字幕文件超过 ${Math.round(SUBTITLE_MAX_BYTES / (1024 * 1024))} MiB 大小上限：${subInfo.absPath}`
+            );
+          }
+          validatedSubtitlePath = subInfo.absPath;
         }
-        validatedSubtitlePath = subInfo.absPath;
+        effectiveSubtitleText = cfgSubtitleText;
       }
-      const hasSubtitles = Boolean(validatedSubtitlePath || subtitleText.trim());
+      const hasSubtitles = Boolean(validatedSubtitlePath || effectiveSubtitleText.trim());
 
       if (videoPaths.length === 0) {
         throw new FlowStoreError("INVALID_ARGUMENT", "视频拼接节点至少需要连接 1 段上游视频");
@@ -1432,13 +1610,15 @@ export class FlowWorkflowRunner {
       if (
         videoPaths.length < 2 &&
         !effectiveBgmPath &&
+        !validatedVoicePath &&
         !muteOriginalAudio &&
         !loudnessNormalize &&
-        !hasSubtitles
+        !hasSubtitles &&
+        Math.abs(Number(originalAudioVolume) - 1.0) <= 1e-6
       ) {
         throw new FlowStoreError(
           "INVALID_ARGUMENT",
-          "未连接背景音乐且未静音原声时，视频拼接节点至少需要连接 2 段上游视频"
+          "未连接背景音乐、配音或字幕且未静音原声时，视频拼接节点至少需要连接 2 段上游视频"
         );
       }
       const safeRunId = sanitizeSafeId(run.id, "run");
@@ -1460,11 +1640,14 @@ export class FlowWorkflowRunner {
         bgmPath: effectiveBgmPath,
         bgmVolume: cfg.bgmVolume ?? 0.35,
         muteOriginalAudio,
+        originalAudioVolume,
+        voicePath: validatedVoicePath,
+        voiceVolume,
         bgmFadeOut: cfg.bgmFadeOut ?? 1.0,
         loudnessNormalize,
         bgmDucking,
         subtitlePath: validatedSubtitlePath,
-        subtitleText,
+        subtitleText: effectiveSubtitleText,
         signal,
       }).then((res) => ({
         kind: "completed",
@@ -2334,6 +2517,149 @@ export class FlowWorkflowRunner {
         speed: cfg.speed ?? 1.0,
         seed: cfg.seed ?? null,
       };
+    } else if (taskType === "voice_gen") {
+      const mode = cfg.mode === "script" ? "script" : "single";
+      const language = ["auto", "zh", "ja", "en", "ko"].includes(String(cfg.language || ""))
+        ? String(cfg.language)
+        : "zh";
+      const rawSpeed = cfg.speed;
+      const speed =
+        rawSpeed !== null && rawSpeed !== undefined && rawSpeed !== "" && Number.isFinite(Number(rawSpeed))
+          ? Math.max(0.5, Math.min(2.0, Math.round(Number(rawSpeed) * 100) / 100))
+          : 1.0;
+      const generateSubtitles = cfg.generateSubtitles !== false;
+      const seed = cfg.seed ?? null;
+
+      if (mode === "single") {
+        const { value: wiredScript } = getSingleInput("script");
+        const effectiveText =
+          typeof wiredScript === "string" && wiredScript.trim()
+            ? wiredScript.trim()
+            : String(cfg.text || "").trim();
+        if (!effectiveText) {
+          throw new FlowStoreError(
+            "INVALID_ARGUMENT",
+            "配音节点 (single 模式) 的台词文本 (text) 不能为空。"
+          );
+        }
+        const { value: wiredRefAudio } = getSingleInput("refAudio");
+        const rawRefAudio =
+          typeof wiredRefAudio === "string" && wiredRefAudio.trim()
+            ? wiredRefAudio.trim()
+            : String(cfg.refAudioPath || "").trim();
+        if (rawRefAudio) {
+          const { absPath: refAudioPath } = assertValidLocalFile(
+            rawRefAudio,
+            "配音参考音频",
+            SUPPORTED_AUDIO_INPUT_EXTS
+          );
+          files.refAudio = refAudioPath;
+        }
+        const voiceInstruct =
+          String(cfg.voiceInstruct || "").trim() || (!files.refAudio ? "自然清晰的中文语音" : "");
+        params = {
+          mode: "single",
+          language,
+          text: effectiveText,
+          voiceInstruct,
+          refText: String(cfg.refText || "").trim(),
+          speed,
+          generateSubtitles,
+          seed,
+        };
+      } else {
+        const rawCharacters = Array.isArray(cfg.characters) ? cfg.characters : [];
+        const rawLines = Array.isArray(cfg.lines) ? cfg.lines : [];
+        if (rawCharacters.length === 0) {
+          throw new FlowStoreError(
+            "INVALID_ARGUMENT",
+            "配音节点 (script 模式) 至少需要定义 1 个角色 (characters)。"
+          );
+        }
+        if (rawLines.length === 0) {
+          throw new FlowStoreError(
+            "INVALID_ARGUMENT",
+            "配音节点 (script 模式) 至少需要包含 1 条台词 (lines)。"
+          );
+        }
+        const validCharKeys = new Set();
+        const sanitizedCharacters = [];
+        for (let idx = 0; idx < rawCharacters.length; idx += 1) {
+          const ch = rawCharacters[idx] || {};
+          const chId = String(ch.id || "").trim();
+          const chName = String(ch.name || "").trim();
+          if (!chId || !chName) {
+            throw new FlowStoreError(
+              "INVALID_ARGUMENT",
+              `角色 #${idx + 1} 缺少有效的 id 或 name。`
+            );
+          }
+          validCharKeys.add(chId);
+          validCharKeys.add(chName);
+          const chRefRaw = String(ch.refAudioPath || "").trim();
+          let refAudioField = "";
+          if (chRefRaw) {
+            const { absPath: chRefAbs } = assertValidLocalFile(
+              chRefRaw,
+              `角色 "${chName}" 参考音频`,
+              SUPPORTED_AUDIO_INPUT_EXTS
+            );
+            refAudioField = `charRefAudio_${idx}`;
+            files[refAudioField] = chRefAbs;
+          }
+          sanitizedCharacters.push({
+            id: chId,
+            name: chName,
+            ...(ch.language ? { language: String(ch.language) } : {}),
+            instruct: String(ch.instruct || "").trim(),
+            ...(refAudioField ? { refAudioField } : {}),
+            refText: String(ch.refText || "").trim(),
+            sampleText: String(ch.sampleText || "").trim(),
+          });
+        }
+        const sanitizedLines = [];
+        for (let i = 0; i < rawLines.length; i += 1) {
+          const ln = rawLines[i] || {};
+          const charRef = String(ln.character || "").trim();
+          if (!charRef || !validCharKeys.has(charRef)) {
+            throw new FlowStoreError(
+              "INVALID_ARGUMENT",
+              `第 ${i + 1} 条台词引用了未定义的角色 "${charRef || "(空)"}"，请确保角色已在 characters 中定义。`
+            );
+          }
+          const lineText = String(ln.text || "").trim();
+          if (!lineText) {
+            throw new FlowStoreError("INVALID_ARGUMENT", `第 ${i + 1} 条台词文本不能为空。`);
+          }
+          sanitizedLines.push({
+            clipIndex: Number(ln.clipIndex || 1),
+            offsetSec: Number.isFinite(Number(ln.offsetSec)) ? Number(ln.offsetSec) : 0.25,
+            ...(ln.startSec !== null && ln.startSec !== undefined
+              ? { startSec: Number(ln.startSec) }
+              : {}),
+            character: charRef,
+            text: lineText,
+            instruct: String(ln.instruct || "").trim(),
+          });
+        }
+        const rawClipDur = cfg.clipDurationSec;
+        const clipDurationSec =
+          rawClipDur !== null && rawClipDur !== undefined && rawClipDur !== "" && Number.isFinite(Number(rawClipDur))
+            ? Math.max(1, Math.min(60, Math.round(Number(rawClipDur) * 100) / 100))
+            : 5.17;
+        params = {
+          mode: "script",
+          language,
+          clipDurationSec,
+          characters: sanitizedCharacters,
+          lines: sanitizedLines,
+          speed,
+          generateSubtitles,
+          speakerPrefixInSubtitles: cfg.speakerPrefixInSubtitles !== false,
+          fitToClipSlot: cfg.fitToClipSlot !== false,
+          seed,
+        };
+      }
     } else if (taskType === "video_matting") {
       const { value: rawVideo } = getSingleInput("video");
       const { absPath } = assertValidLocalFile(rawVideo, "输入视频", SUPPORTED_VIDEO_INPUT_EXTS);
@@ -2612,6 +2938,38 @@ export class FlowWorkflowRunner {
           jobId: remoteJobId,
           outputs: {
             audio: destPath,
+            jobId: remoteJobId,
+          },
+        };
+      }
+      if (taskType === "voice_gen") {
+        const subtitlesText =
+          typeof jobStatus?.outputMeta?.subtitles === "string"
+            ? jobStatus.outputMeta.subtitles
+            : "";
+        const rawEffectiveSeed =
+          jobStatus?.effectiveSeed !== undefined && jobStatus?.effectiveSeed !== null
+            ? jobStatus.effectiveSeed
+            : jobStatus?.outputMeta?.effectiveSeed;
+        const effectiveSeed =
+          typeof rawEffectiveSeed === "number" &&
+          Number.isSafeInteger(rawEffectiveSeed) &&
+          rawEffectiveSeed >= 0 &&
+          rawEffectiveSeed <= 2147483647
+            ? rawEffectiveSeed
+            : typeof cfg.seed === "number" &&
+                Number.isSafeInteger(cfg.seed) &&
+                cfg.seed >= 0 &&
+                cfg.seed <= 2147483647
+              ? cfg.seed
+              : null;
+        return {
+          kind: "completed",
+          jobId: remoteJobId,
+          outputs: {
+            audio: destPath,
+            subtitles: subtitlesText,
+            ...(effectiveSeed !== null ? { seed: effectiveSeed } : {}),
             jobId: remoteJobId,
           },
         };

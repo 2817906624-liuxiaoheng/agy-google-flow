@@ -15,7 +15,7 @@ description: >-
 
 # Google Flow Studio — AI Director SOP
 
-本 Skill 作为 `google-flow` 插件的内置导演工作流，帮助普通用户把一句创意想法转化为完整成片（动漫短剧 / 音乐 MV / 舞蹈动作复刻 / 多镜头电影短片），**全程屏蔽 18 节点画布的手动连线细节**，通过清晰的导演确认卡点推进制作，底层自动编排 `google-flow_studio` 与 `google-flow_colab` MCP 工具。
+本 Skill 作为 `google-flow` 插件的内置导演工作流，帮助普通用户把一句创意想法转化为完整成片（动漫短剧 / 音乐 MV / 舞蹈动作复刻 / 多镜头电影短片），**全程屏蔽 19 节点画布的手动连线细节**，通过清晰的导演确认卡点推进制作，底层自动编排 `google-flow_studio` 与 `google-flow_colab` MCP 工具。
 
 > 底层工具细则、登录/代理排障与熔断错误码请配合 [google-flow SKILL.md](../google-flow/SKILL.md) 与 [AGENTS.md](../../rules/AGENTS.md) 执行。
 
@@ -30,6 +30,7 @@ description: >-
   - `画风锁定` / `Visual Style`：预设或自定义画风描述；若留空或为 `"由导演根据创意自动匹配"` / `"Auto-matched to idea"`，则在 Stage 1 结合片型给出 2–3 个清晰风格选项供用户定调
   - `目标时长` / `Target Duration`：`5s`（`1×5s`）| `10s`（`2×5s`）| `15s`（`3×5s`）| `20s`（`4×5s`）（或自然语言指定的时长）
   - `对白与音频` / `Dialogue & Audio`：`ja` | `zh` | `en` | `bgm_only`（自然语言中的 `ko` / `instrumental` / 纯配乐按对应语种标签或 `bgm_only` 映射）
+  - `配音方式` / `Voice Mode`：`qwen_tts`（独立配音，短剧默认推荐）| `h3_native`（原生音画）| `bgm_only`（仅配乐，MV/动作复刻默认）
   - `1080p 超分` / `1080p Upscale`：`是 (video_upscale)` / `Yes (video_upscale)` 或 `否` / `No`
   - `关键帧先行` / `Keyframe First`：`是 (FL2VA)` / `Yes (FL2VA)` 或 `否` / `No`
   - `烧录字幕` / `Burn Subtitles`：`是 (SRT/ASS)` / `Yes (SRT/ASS)` 或 `否` / `No`
@@ -59,30 +60,49 @@ description: >-
   - **适用场景**：多角色对白驱动的 2D 动漫短剧默认轨道（当 `关键帧先行: 否` 时默认采用）。
   - **连续性机制**：生成 2K 角色多视角定妆表 + 严格无人空镜底图，统一组装 `mode: "r2v"` 工作流，并默认串联 **`h3_clip_1.audio`（`.flac`）→ `h3_clip_2.refAudio` / `h3_clip_3.refAudio`** 锁定主角跨段声线；同一场景紧接镜头可选追加 `frame_extract(mode: "last")` → 下段 `refImages` 进一步锁死站位与光影（**注意**：`Ref2VA` 无 `turbo_8` LoRA，精渲档位使用 `576p + latentUpscale: true` 或 `native_20`）。
 
-### Stage 1：定调、风格锚点与 N × 5s 分镜脚本
+### 音频路线选型（默认推荐音画解耦独立配音）
+- **路线 1 — `qwen_tts` 独立配音（对白短剧默认推荐，告别 4 步电音与字幕漂移）**：
+  - 使用 1 个 **Qwen3-TTS 1.7B `voice_gen` 节点（`mode: "script"` 多角色剧本模式）**统一合成全剧中文/多语种对白：通过 `characters` 卡片为每个角色配置中文声线描述（**`VoiceDesign` 零素材捏声 → `Base` 自动克隆锁全剧同角色 100% 一致音色**），在 `lines` 中按 MiniMax-H3 单窗实际时长 **`clipDurationSec: 5.17`**（`clipIndex: 1..N`、`offsetSec: 0.25`、`fitToClipSlot: true`、`generateSubtitles: true`）排布逐镜台词。
+  - 连线：`voice_gen.audio → video_concat.voice`、`voice_gen.subtitles → video_concat.subtitles`、`bgm_gen.audio → video_concat.bgm`；`video_concat` 默认 **`muteOriginalAudio: true`、`loudnessNormalize: true`、`bgmDucking: true`**（若需保留少量 H3 环境底噪，可关静音并设 `originalAudioVolume: 0.15–0.3`、`voiceVolume: 1.0`）。
+  - **关键约束**：启用 `voice_gen` 独立配音时，MiniMax-H3 画面提示词只聚焦表演、眼神、肢体与自然说话口型开合，**严禁在画面提示词中写入中文台词文本、`<d>` 标签或画面字幕**（彻底根除 H3 画面乱蹦乱码中文字幕的问题）；同时**严禁对 2D 动漫硬套真人 LatentSync（`tts_lipsync`）**，避免毁坏二维线条与脸型。
+  - Colab Cell 1 同步勾选 **`ENABLE_VOICE_GEN = True`**。
+- **路线 2 — `h3_native` 原生音画（备选）**：直接由 MiniMax-H3 同期生成口播对白与环境音，推荐使用 **轨道 A `FL2VA` + `turbo_8`** 显著降低 4 步电音感，或走轨道 B `h3_clip_1.audio → h3_clip_i.refAudio` 跨段音色锁。
+- **路线 3 — `bgm_only` 仅配乐（备选）**：无人物对白，使用 `bgm_gen`（ACE-Step 1.5 / DiffRhythm 2）连入 `video_concat.bgm`，`muteOriginalAudio: true` 或保留轻环境音。
+
+### Stage 1：定调、风格锚点、反跳切分镜与 N × 5s 脚本
 1. **锁定逐字复用的英文视觉风格锚点（Visual Style Anchor）**：
    - 拟定 1 句精炼、无歧义的英文风格声明，明确媒介、线条/光影质感与色彩倾向，并**显式排除冲突质感**（例如 2D 动漫需明确排除写实胶片颗粒、3D 塑料渲染与真人皮肤纹理；写实电影短片需明确镜头焦段、胶片/数字影调与排除卡通描边）。
    - 该句子将在**所有角色设定图、场景空镜图、每镜关键帧与每一段视频提示词中逐字原样复用**，防止跨镜画风漂移。
-2. **按 5 秒单窗切分总时长**：
-   - `5s` = `1 × 5s`（仅当无外挂 BGM、未静音原声、未开启 `loudnessNormalize` 且无字幕时直连输出/超分并省略 `video_concat`），`10s` = `2 × 5s`，`15s` = `3 × 5s`，`20s` = `4 × 5s`（单个 `video_concat` 节点最多支持 10 槽，常规短片建议 2–6 段）。
+2. **反跳切镜头语言铁律（30-Degree Rule + 景别交替矩阵 + 180° 轴线）**：
+   - **严禁相邻硬切同景别 + 同机位**：硬切相邻两镜必须**至少跳一档景别，或机位角度变化 ≥ 30°**，彻底消灭“机位不动、人物瞬间位移”的业余跳切感。
+   - **景别交替矩阵（每镜必标 3 要素）**：分镜表中每一镜都必须显式标注 **景别 + 机位角度 + 运镜动作**：
+     - 景别标签：`WS`（建立全景）/ `MS`（双人中景）/ `OTS-L` 或 `OTS-R`（左/右过肩正反打）/ `CU`（单人特写）/ `Insert`（桌面/手部/道具俯拍特写）。
+     - 机位角度：例如正面平视、左侧 45°、右侧过肩 35°、45° 俯拍、低角度仰拍。
+     - 运镜动作：例如缓推（slow push-in）、缓拉（slow pull-back）、微摇（subtle pan）、静止呼吸（locked-off breathing hold）。
+   - **180° 轴线铁律**：同场戏中角色左右站位（如角色 A 恒在画面左侧向右看，角色 B 恒在画面右侧向左看）与视线朝向跨镜严禁穿轴反转。
+3. **按 5 秒单窗切分总时长**：
+   - `5s` = `1 × 5s`（仅当无外挂配音、无外挂 BGM、未静音原声、未开启 `loudnessNormalize` 且无字幕时直连输出/超分并省略 `video_concat`），`10s` = `2 × 5s`，`15s` = `3 × 5s`，`20s` = `4 × 5s`（单个 `video_concat` 节点最多支持 10 槽，常规短片建议 2–6 段）。
    - 每段 5s 聚焦 1 个核心戏剧动作或 1–2 个紧密衔接的小节拍，保证情绪起承转合清晰。
-3. **角色与场景设计**：
-   - **角色锚点**：为每位出场角色设定高辨识度的外观特征（轮廓、发色/发型、标志性服装或配饰），便于跨角度锁脸与锁装。
+4. **角色、场景与台词节奏**：
+   - **角色锚点**：为每位出场角色设定高辨识度的外观特征（轮廓、发色/发型、标志性服装或配饰），便于跨角度锁脸与锁装；走 `qwen_tts` 时同步规划每个角色的中文声线卡（性别、年龄段、音色质感与语速情绪）。
    - **场景光影反差**：为不同场次或情绪转折规划明显的光照/色温区分（如冷蓝雨夜外景 vs 暖琥珀室内特写），提升剪辑节奏感。
-   - **台词节奏**：每段 5s 视频内的对白控制在舒适语速范围（中文约 8–18 字，英文约 8–14 词），并为说话人分配固定编号（`S1`、`S2`），贯穿全片不混用；若开启 `烧录字幕: 是`，同步规划每段字幕的精确起止时间轴。
-4. **卡点 1（脚本与轨道确认）**：向用户呈现简洁的「选定轨道（轨道 A `FL2VA` / 轨道 B `Ref2VA`）+ 风格锚点 + 角色/场景清单 + 逐段 5s 镜表（景别/动作/台词/衔接）」，获准后再进入 Stage 2。
+   - **台词节奏**：每段 5s（实际 `5.17s` 槽位）内的对白控制在舒适语速范围（中文约 8–18 字，英文约 8–14 词），并为说话人分配固定编号（`S1`、`S2`），贯穿全片不混用；走 `qwen_tts` 时由 `voice_gen` 自动生成精确对齐的 SRT 字幕，走 `h3_native` 且开启 `烧录字幕: 是` 时同步规划每段字幕时间轴。
+5. **卡点 1（脚本、配音与轨道确认）**：向用户呈现简洁的「选定画面轨道（轨道 A `FL2VA` / 轨道 B `Ref2VA`）+ 配音方式（`qwen_tts` / `h3_native` / `bgm_only`）+ 风格锚点 + 角色（含声线卡）/场景清单 + 逐段 5s 镜表（景别/机位角度/运镜/动作/台词）」，获准后再进入 Stage 2。
 
-### Stage 2：解耦生成 2K 基础资产与（轨道 A）逐镜关键帧（Flow `Nano Banana 3`, `2k`, `16:9`）
+### Stage 2：解耦生成 2K 基础资产与（轨道 A）差异化逐镜关键帧（Flow `Nano Banana 3`, `2k`, `16:9`）
 使用 `flow_generate`（`mode: "image"`, `model: "Nano Banana 3"`, `resolution: "2k"`, `aspectRatio: "16:9"`, `thinkingLevel: "medium"`, `count: 1`）生成基础资产：
 1. **角色多视角定妆表（Character Turnaround Sheet）**：
    - 每位主要角色生成 1 张干净的 16:9 多视角参考图（正面、侧面、背面、3/4 侧面同屏排布，纯色中性背景，全身或七分身比例统一，**严禁任何文字标签、标注框、字样或水印**），开头或结尾附带逐字 Visual Style Anchor。
    - 如某角色含关键手持道具，一并在定妆描述中固定材质与配色。
 2. **纯空镜场景底图（Strictly Empty Scene Plates）**：
    - 每个独立场景/光照状态生成 1 张**严格无人物、无路人、无角色入镜**的环境空镜，复用完全相同的 Visual Style Anchor，锁死建筑结构、材质与主光源方向。
-3. **轨道 A（`FL2VA`）追加：逐镜 2K 关键帧（Per-Shot Keyframe Stills）**：
+3. **轨道 A（`FL2VA`）追加：差异化逐镜 2K 关键帧（Per-Shot Keyframe Stills）**：
    - 仅在走**轨道 A（关键帧先行）**时执行：以步骤 1–2 产出的基础角色定妆图与场景空镜作为 `referenceImages`，用 `Nano Banana 3`（`2k`, `16:9`）为每个独立起镜生成 1 张构图、景别与光影锁死的 **2K 关键首帧**（若本段含大幅转场或指定落幅画面，可补生 1 张关键尾帧走 `flf2v`；与上段同一场景无缝衔接的连续镜头可省略独立首帧，改由上段 `frame_extract(mode: "last")` 自动接力）。
+   - **差异化关键帧出图铁律（防跳切必守）**：
+     - **仅建立全景（`WS`）与双人中景（`MS`）**复用全景空镜 `scene_plate` 的构图与机位透视。
+     - **单人特写（`CU`）、过肩正反打（`OTS-L`/`OTS-R`）、桌面道具俯拍（`Insert`）**生成关键帧时，全景空镜**仅作为冷暖色调、光影方向与建筑材质参考**；生图提示词中**必须显式要求全新机位角度、近景/特写构图、长焦浅景深虚化背景（shallow depth of field, soft bokeh background）与符合 180° 轴线的视线方向**，严禁复刻全景机位导致硬切跳切！
 4. **视觉质检与对话内直显（卡点 2）**：
-   - 逐张检查成图是否存在文字杂讯、人物多余肢体、风格偏移或空镜中误入人物（轨道 A 同时核查每镜构图、视线方向与景别节奏）；有问题仅重出对应单张。
+   - 逐张检查成图是否存在文字杂讯、人物多余肢体、风格偏移、空镜误入人物，以及轨道 A 相邻两镜是否严格满足景别/机位 ≥ 30° 差异与 180° 轴线一致；有问题仅重出对应单张。
    - 按插件规范先调 `open_studio({ focusJobId })`，并将图片复制到当前对话 artifact 目录，以 `![资产名称](/绝对路径/文件名)` 内联回显并附 `file://` 链接，请用户确认定妆、场景（及轨道 A 的每镜关键帧）后再进入视频阶段。
 
 ### Stage 3：N × 5s 单窗 MiniMax-H3 工作流自动组装
@@ -107,13 +127,16 @@ description: >-
   - `durationSec: 5`（强制 5 秒 124 帧单窗）
   - `resolution: "480p"`、`stepsMode: "turbo_4"`、`latentUpscale: false`（Stage A 粗剪经济甜点；Stage B 锁种精渲再按轨道升级）
   - `seed: null`（Colab Worker 自动生成真随机整数种子并回传到 `nodeState.outputs.seed`，用于 Stage 5 锁种精渲）
-- **后期母带拼接节点（`video_concat`）与 `5s`（`N = 1`）直连例外**：
+- **独立配音节点（`voice_gen`，路线 1 `qwen_tts` 默认）**：
+  - 使用 1 个 `voice_gen` 节点（`mode: "script"`, `language: "zh"` 等, `clipDurationSec: 5.17`, `fitToClipSlot: true`, `generateSubtitles: true`, `speakerPrefixInSubtitles: true`）配置 `characters`（角色 ID、名称与声线 `instruct`）与逐镜 `lines`（`clipIndex: 1..N`, `offsetSec: 0.25`, `character`, `text`, `instruct`）。
+  - 输出连线：`voice_gen.audio → video_concat.voice`；若开启字幕烧录，直连 `voice_gen.subtitles → video_concat.subtitles`。
+- **后期三轨母带拼接节点（`video_concat`）与 `5s`（`N = 1`）直连例外**：
   - **多段拼接（`N >= 2`）**：使用 `video_concat`，配置 `slots: ["clip_1", "clip_2", ..., "clip_N"]`，按序接入各 `h3_clip_i.video`；**含对白剪辑必须设 `transition: "none"`**，硬切保留每段首尾音节完整，避免 `fade`/`fadeblack` 叠化吞掉句首/句尾台词。
-  - **本机 FFmpeg 后期母带与字幕（零 GPU 成本）**：
-    - **响度均衡**：多段成片**默认开启 `loudnessNormalize: true`**（对每段原声独立执行 EBU R128 `loudnorm=I=-16:TP=-1.5:LRA=11` 再拼接，彻底消除段间音量跳变）。
-    - **对白压低配乐**：只要混入外部 BGM（`bgm` 端口 / `bgmPath`）且保留对白原声（`!muteOriginalAudio`），**默认开启 `bgmDucking: true`**（`sidechaincompress` 有人说话时配乐自动下潜 + `alimiter` 防爆音）。
-    - **自动字幕烧录**：当用户开启 `烧录字幕: 是 (SRT/ASS)` / `Burn Subtitles: Yes (SRT/ASS)` 时，按全片时间轴生成结构化 SRT 字幕直接写入 `video_concat.config.subtitleText`（或传入外部 `.srt`/`.ass` 至 `subtitlePath`），由本机 FFmpeg 自动生成带 CJK 字体回退与安全边距的 ASS 字幕硬烧入成片。
-  - **`N = 1`（`durationSec === 5` 单段）直连例外（精确条件）**：仅当 `N = 1` **且同时满足**无外挂 BGM（`bgm` 端口 / `bgmPath` 为空）、`!muteOriginalAudio`、`!loudnessNormalize` 且无字幕（`subtitlePath` 与 `subtitleText` 均为空）时，**必须省略 `video_concat`**，直接将 `h3_clip_1.video` 连入 `video_upscale.video`（若开启超分）或 `output.media`（否则会触发 `INVALID_ARGUMENT`）。若单段需要混入 BGM、静音原声、响度均衡或烧录字幕中的任意一项，则正常将 `h3_clip_1.video` 接入 `video_concat.clip_1`。
+  - **本机 FFmpeg 三轨母带与字幕（零 GPU 成本）**：
+    - **独立配音三轨混音（`qwen_tts` 默认）**：接入 `voice_gen.audio → video_concat.voice`、`voice_gen.subtitles → video_concat.subtitles` 与可选 `bgm_gen.audio → video_concat.bgm`，默认设 `muteOriginalAudio: true`、`voiceVolume: 1.0`、`loudnessNormalize: true`、`bgmDucking: true`（若需保留少量视频原声环境底噪，可设 `muteOriginalAudio: false` + `originalAudioVolume: 0.15–0.3`）。
+    - **原生音画母带（`h3_native`）**：默认开启 `loudnessNormalize: true`（对每段原声独立执行 EBU R128 `loudnorm=I=-16:TP=-1.5:LRA=11` 再拼接）；混入 BGM 时开启 `bgmDucking: true`（`sidechaincompress` 有人说话时配乐自动下潜 + `alimiter` 防爆音）。
+    - **自动字幕烧录**：走 `qwen_tts` 时直接通过 `voice_gen.subtitles → video_concat.subtitles` 端口注入自动对齐 SRT；走 `h3_native` 且开启 `烧录字幕: 是` 时写入 `video_concat.config.subtitleText`（或外部 `.srt`/`.ass` 至 `subtitlePath`），由本机 FFmpeg 硬烧带 CJK 字体回退与安全边距的 ASS 字幕。
+  - **`N = 1`（`durationSec === 5` 单段）直连例外（精确条件）**：仅当 `N = 1` **且同时满足**无外挂配音（`voice` 端口未连）、无外挂 BGM（`bgm` 端口 / `bgmPath` 为空）、`!muteOriginalAudio`、`!loudnessNormalize` 且无字幕（`subtitles` 端口未连且 `subtitlePath` / `subtitleText` 均为空）时，**必须省略 `video_concat`**，直接将 `h3_clip_1.video` 连入 `video_upscale.video`（若开启超分）或 `output.media`（否则会触发 `INVALID_ARGUMENT`）。若单段需要混入配音、BGM、静音原声、响度均衡或烧录字幕中的任意一项，则正常将 `h3_clip_1.video` 接入 `video_concat.clip_1`。
 - **可选超分节点（`video_upscale`）**：当开启 `1080p 超分` 时，接入上游 `video_concat.video`（或省略 `video_concat` 时的 `h3_clip_1.video`）→ `video_upscale.video`（动漫短剧用 `modelPreset: "anime"`，电影短片用 `modelPreset: "general"`，`scale: 2`，`targetFps: "keep"` 或 `"24"`，`interpolator: "rife"`）。
 - **输出节点（`output`）**：末端接入 `output.media`。
 
@@ -147,8 +170,9 @@ non_diegetic_music:
 
 提示词校验清单：
 - 每张 `<Picture N>` 都在 `media_clip_i.mediaPaths` 对应索引位存在且顺序一致。
-- 说话人 ID（`S1`/`S2`）在全片多段中保持同一人物绑定，声线/语气描述一致。
-- 对白语言标签规范：`[Chinese]`、`[Japanese]`、`[English]`、`[Korean]`。
+- **配音模式分支**：
+  - 启用 **`qwen_tts`（`voice_gen` 独立配音）** 时：`detailed_description` 只描写人物表演、视线、肢体动作与**自然说话的唇部开合节奏**，**严禁写入任何中文台词正文、`<d>` 标签或文字/字幕描述**（杜绝 H3 画面乱蹦中文字幕）；台词与说话人统一由 `voice_gen` 节点承接。
+  - 启用 **`h3_native`（原生音画）** 时：说话人 ID（`S1`/`S2`）在全片多段中保持同一人物绑定，声线/语气描述一致；对白语言标签规范为 `[Chinese]`、`[Japanese]`、`[English]`、`[Korean]`。
 - Visual Style Anchor 在每段 `summary` 与 `detailed_description` 中逐字无改动复用。
 
 ### Stage 4：保存画布、按需拉起 Colab GPU 与自动释放
@@ -159,7 +183,7 @@ non_diegetic_music:
    - 向用户汇报总段数、画质/是否超分、推荐卡型与预估耗时/CU 消耗（**L4 24GB 约 5 CU/h，480p Turbo-4 单段 5s 实测约 4 分钟**，是 N×5s 单窗性价比甜点；A100/G4 速度更快但单价更高），获得明确同意后再启动执行。
 3. **按需拉起 Colab（`waiting_worker`）**：
    - 调用 `flow_run_workflow({ workflowId, wait: true })`；若返回 `waitingForWorker: true`，严格按 `colabFallbackCandidates` 顺序通过 `google-flow_colab` 拉起对应 Notebook：
-     - Cell 1 设为 `PROFILE = "Custom"`，**仅开启本次所需开关**：`ENABLE_MINIMAX_H3 = True`（若含超分再加 `ENABLE_VIDEO_UPSCALE = True`，其余关闭以省时省显存）。
+     - Cell 1 设为 `PROFILE = "Custom"`，**仅开启本次所需开关**：`ENABLE_MINIMAX_H3 = True`（走 `qwen_tts` 独立配音再加 `ENABLE_VOICE_GEN = True`，含配乐加 `ENABLE_BGM_GEN = True`，含超分再加 `ENABLE_VIDEO_UPSCALE = True`，其余关闭以省时省显存）。
      - 先运行 Cell 1 核对 `[Runtime GPU]`：若目标卡无货或被 Colab 降级为 T4（`< 20 GB`，MiniMax-H3 不支持）或 CPU，直接调用 `open_colab_browser_connection({ gpu_type: nextGpu, force_reconnect: true })` 切换下一档——默认 `release_current_runtime: true` 会在切卡前自动执行 `google.colab.runtime.unassign()` 释放旧运行时，防止并发卡上限与空烧 CU。
      - 耗时 Cell（Cell 2 装环境、Cell 4 常驻启动）务必使用 `run_code_cell_async`（Cell 4 传 `watchOutputPattern: "trycloudflare\\.com[\\s\\S]*Bearer Token"`）；返回 `status: "running"` 时用 `run_command` 后台运行 `waitCommand`（`WaitMsBeforeAsync: 500`）并结束本轮等待自动唤醒，**禁止 sleep 轮询**。
    - 获取 Worker URL 与 Bearer Token 后，调用 `flow_configure_remote_worker({ url, token, releaseAfterRun: true })`（**严禁在任何回复或日志中输出 Token**），再调 `flow_resume_workflow_run({ runId, wait: true })` 续跑。
@@ -237,8 +261,9 @@ non_diegetic_music:
 | 单窗音画视频 | `minimax_h3_video` | `{ mode: "r2v" \| "i2v" \| "flf2v", durationSec: 5, resolution: "480p", stepsMode: "turbo_4", latentUpscale: false, seed: null }`（同条工作流严禁混用 `FL2VA` 与 `Ref2VA`；`r2v` 推荐将 `h3_clip_1.audio` → `h3_clip_2.refAudio` 锁跨段音色；`seed: null` 真随机并回传 `outputs.seed` 供锁种精渲） |
 | 末帧连续接力 | `frame_extract` | `{ mode: "last" }` → `FL2VA` 连下段 `startFrame`（参考 `preset_minimax_h3_keyframe_drama`）或 `Ref2VA` 追加至 `refImages` |
 | 动作复刻 | `motion_transfer` | `{ engine: "minimax_h3", resolution: "480p", stepsMode: "turbo", autoSplit: true, maxSegmentSec: 5, segmentOverlapSec: 0, preserveAudio: true }` |
+| 独立配音与字幕 | `voice_gen` | `{ mode: "single" \| "script", language: "zh", clipDurationSec: 5.17, characters: [{ id, name, instruct }], lines: [{ clipIndex, offsetSec, character, text, instruct }], speed: 1.0, generateSubtitles: true, fitToClipSlot: true, seed: null }` → `audio` 连 `video_concat.voice`，`subtitles` 连 `video_concat.subtitles`（Qwen3-TTS 1.7B，Cell 1 开启 `ENABLE_VOICE_GEN = True`） |
 | 双引擎配乐 | `bgm_gen` | `{ engine: "acestep_15" \| "diffrhythm_2", durationSec, instrumental, bpm, vocalLanguage, prompt, lyrics }` → `audio` |
-| 拼接与母带字幕 | `video_concat` | `{ slots: ["clip_1", ..., "clip_N"], transition: "none" (对白) \| "fade" (MV), bgmVolume, muteOriginalAudio, bgmFadeOut, loudnessNormalize: true (多段推荐), bgmDucking: true (有BGM+对白推荐), subtitlePath, subtitleText }`（注：仅当 `N = 1` 且无外挂 BGM、`!muteOriginalAudio`、`!loudnessNormalize` 且无字幕时省略本节点，单段视频直连 `video_upscale` 或 `output`，避免 `INVALID_ARGUMENT`） |
+| 三轨母带与字幕 | `video_concat` | `{ slots: ["clip_1", ..., "clip_N"], transition: "none" (对白) \| "fade" (MV), originalAudioVolume, voiceVolume, bgmVolume, muteOriginalAudio, bgmFadeOut, loudnessNormalize: true (多段推荐), bgmDucking: true (有BGM+对白推荐), subtitlePath, subtitleText }` + `voice` / `bgm` / `subtitles` 端口（注：仅当 `N = 1` 且无外挂配音/BGM、`!muteOriginalAudio`、`!loudnessNormalize` 且无字幕时省略本节点，单段视频直连 `video_upscale` 或 `output`，避免 `INVALID_ARGUMENT`） |
 | 成片超分补帧 | `video_upscale` | `{ scale: 2, modelPreset: "anime" \| "general", targetFps: "keep" \| "24", interpolator: "rife" }` |
 
 ---

@@ -2162,3 +2162,506 @@ print("PRUNE_COLLISION_OK")
     assert.deepEqual(variantNb.cells, nb.cells, `${file} cells drifted from google_flow_worker.ipynb`);
   }
 });
+
+test("voice_gen (Qwen3-TTS 1.7B VoiceDesign + Base Cloning) Cell 0/1/2/3 invariants, dependency harmony with bgm_gen/H3, AST-extracted Python behavior, and 4-variant sync", () => {
+  const { nb } = loadNotebook();
+  const cell0 = nb.cells.find((c) => c.id === "cell-intro-md");
+  const cell1 = nb.cells.find((c) => c.id === "cell-1-params");
+  const cell2 = nb.cells.find((c) => c.id === "cell-2-setup");
+  const cell3 = nb.cells.find((c) => c.id === "cell-3-worker-app");
+  assert.ok(cell0 && cell1 && cell2 && cell3, "Missing core notebook cells");
+
+  const cell0Src = getCellSource(cell0);
+  const cell1Src = getCellSource(cell1);
+  const cell2Src = getCellSource(cell2);
+  const cell3Src = getCellSource(cell3);
+
+  // 1. Cell 0 & Cell 1 invariants
+  assert.ok(
+    cell0Src.includes("voice_gen") && cell0Src.includes("Qwen3-TTS 1.7B"),
+    "Cell 0 Profile table must document voice_gen (Qwen3-TTS 1.7B)"
+  );
+  assert.ok(
+    cell1Src.includes('ENABLE_VOICE_GEN = False #@param {type:"boolean"}') &&
+      cell1Src.includes('if ENABLE_VOICE_GEN:') &&
+      cell1Src.includes('caps.append("voice_gen")'),
+    "Cell 1 must expose ENABLE_VOICE_GEN and resolve 'voice_gen' in resolve_capabilities"
+  );
+  const phase4Match = cell1Src.match(/"Phase4_MiniMaxH3"\s*:\s*\[[^\]]+\]/);
+  assert.ok(phase4Match && phase4Match[0].includes('"voice_gen"'), "Phase4_MiniMaxH3 must include voice_gen");
+
+  // 2. Cell 2 invariants: ENV_DEP_MANIFEST, dependency harmony, sox, EnvCache, # 5.8 guard
+  const vgManifestMatch = cell2Src.match(/"voice_gen"\s*:\s*\[[\s\S]*?\n\s*\],/);
+  assert.ok(vgManifestMatch, 'ENV_DEP_MANIFEST["voice_gen"] entry missing');
+  for (const dep of [
+    '"qwen-tts"',
+    '"transformers==4.57.3"',
+    '"huggingface-hub>=0.34.0,<1.0"',
+    '"soundfile>=0.13.1"',
+    '"librosa"',
+    '"accelerate>=1.0.0"',
+    '"einops"',
+    '"scipy"',
+  ]) {
+    assert.ok(vgManifestMatch[0].includes(dep), `ENV_DEP_MANIFEST["voice_gen"] missing ${dep}`);
+  }
+  assert.ok(
+    cell2Src.includes('"sox", "libsox-fmt-all"') &&
+      cell2Src.includes('_TF_PIN_SPEC = "transformers==4.57.3" if _VOICE_GEN_ACTIVE else "transformers>=4.51.0,<4.58.0"'),
+    "Cell 2 must install sox for voice_gen and pin _TF_PIN_SPEC=transformers==4.57.3 when voice_gen is active"
+  );
+  const vgInstallBlock = cell2Src.match(/if "voice_gen" in ACTIVE_CAPABILITIES:\s*\n\s*print\("\[Install\][\s\S]*?# 5\.5/);
+  assert.ok(vgInstallBlock, "Cell 2 voice_gen install block missing");
+  assert.ok(
+    vgInstallBlock[0].includes('("motion_transfer", "minimax_h3", "tts_lipsync", "video_matting")') &&
+      vgInstallBlock[0].includes('"--no-deps"') &&
+      vgInstallBlock[0].includes('"onnxruntime-gpu"'),
+    "Cell 2 voice_gen install must restore onnxruntime-gpu with --no-deps when GPU ONNX capabilities are active"
+  );
+  const envCacheBlock = cell2Src.match(/if DRIVE_ENV_ARCHIVE\.is_file\(\)[\s\S]*?except Exception as _exc:/);
+  assert.ok(envCacheBlock, "EnvCache hit block missing");
+  assert.ok(
+    envCacheBlock[0].includes('if "voice_gen" in ACTIVE_CAPABILITIES:') &&
+      envCacheBlock[0].includes('importlib.import_module("qwen_tts")') &&
+      envCacheBlock[0].includes("from qwen_tts import Qwen3TTSModel") &&
+      envCacheBlock[0].includes('importlib.import_module("soundfile")'),
+    "EnvCache hit check must validate qwen_tts, Qwen3TTSModel, soundfile, and transformers compatibility"
+  );
+  assert.ok(cell2Src.includes('"qwen_tts"'), "Cell 2 _evict_prefixes must include qwen_tts");
+
+  const guard58Block = cell2Src.match(/# 5\.8 bgm_gen[\s\S]*?# 5\.9 video_upscale/);
+  assert.ok(guard58Block, "# 5.8 guard block missing");
+  assert.ok(
+    guard58Block[0].includes('"voice_gen" in ACTIVE_CAPABILITIES') &&
+      guard58Block[0].includes('["transformers==4.57.3", "huggingface-hub>=0.34.0,<1.0"]') &&
+      guard58Block[0].includes("from qwen_tts import Qwen3TTSModel"),
+    "# 5.8 guard must validate voice_gen transformers==4.57.3 + huggingface-hub<1.0 and smoke-import Qwen3TTSModel"
+  );
+
+  // 3. Cell 3 structural invariants
+  const handleVgMatch = cell3Src.match(/def handle_voice_gen\([\s\S]*?TASK_HANDLERS\s*=/);
+  assert.ok(handleVgMatch, "handle_voice_gen body missing");
+  const handleVgSrc = handleVgMatch[0];
+  const designReleaseIdx = handleVgSrc.indexOf("design_model = None");
+  const phaseBUnloadIdx = handleVgSrc.indexOf("unload_current_model()");
+  assert.ok(
+    designReleaseIdx > 0 && phaseBUnloadIdx > designReleaseIdx,
+    "handle_voice_gen must set design_model = None after Phase A BEFORE calling unload_current_model() in Phase B"
+  );
+  assert.match(
+    handleVgSrc,
+    /finally:\s*\n\s*shutil\.rmtree\(tmp_dir,\s*ignore_errors=True\)/,
+    "handle_voice_gen must clean up tmp_dir inside a finally block"
+  );
+  assert.ok(
+    cell3Src.includes('"voice_gen": handle_voice_gen') &&
+      cell3Src.includes('"voice_gen": ()') &&
+      cell3Src.includes('version="1.4.0"') &&
+      cell3Src.includes("Qwen/Qwen3-TTS-12Hz-1.7B-VoiceDesign") &&
+      cell3Src.includes("Qwen/Qwen3-TTS-12Hz-1.7B-Base") &&
+      cell3Src.includes("create_voice_clone_prompt") &&
+      cell3Src.includes("generate_voice_clone") &&
+      cell3Src.includes("generate_voice_design") &&
+      cell3Src.includes("unload_current_model()"),
+    "Cell 3 must register handle_voice_gen, preserve FastAPI v1.4.0, enforce unload_current_model(), and support VoiceDesign + Base cloning"
+  );
+
+  // 4. Real Python AST-extracted tests for Cell 1 resolve_capabilities & Cell 2 filter_h3_requirements_lines
+  const runPy = (script, stdinData) => {
+    let lastErr = null;
+    for (const pyBin of ["python3", "python"]) {
+      try {
+        return execFileSync(pyBin, ["-c", script], { input: stdinData, encoding: "utf8" }).trim();
+      } catch (err) {
+        lastErr = err;
+      }
+    }
+    throw lastErr;
+  };
+
+  const cell1PyTest = `
+import ast, sys
+src = sys.stdin.read()
+tree = ast.parse(src)
+ns = {}
+for node in tree.body:
+    if isinstance(node, ast.Assign):
+        for tgt in node.targets:
+            if isinstance(tgt, ast.Name) and (tgt.id == "PROFILE_CAPABILITIES" or tgt.id.startswith("ENABLE_")):
+                mod = ast.Module(body=[node], type_ignores=[])
+                exec(compile(mod, "<cell1>", "exec"), ns)
+    elif isinstance(node, ast.FunctionDef) and node.name == "resolve_capabilities":
+        mod = ast.Module(body=[node], type_ignores=[])
+        exec(compile(mod, "<cell1>", "exec"), ns)
+
+fn = ns["resolve_capabilities"]
+assert "voice_gen" in fn("Phase4_MiniMaxH3")
+assert "minimax_h3" in fn("Phase4_MiniMaxH3") and "bgm_gen" in fn("Phase4_MiniMaxH3")
+assert "voice_gen" in fn("Phase3_Audio_Matting")
+ns["ENABLE_BGM_GEN"] = False
+ns["ENABLE_VIDEO_UPSCALE"] = False
+ns["ENABLE_VOICE_GEN"] = True
+assert fn("Custom") == ["voice_gen"]
+print("CELL1_VOICE_GEN_OK")
+`;
+  assert.equal(runPy(cell1PyTest, cell1Src), "CELL1_VOICE_GEN_OK");
+
+  const cell2PyTest = `
+import ast, sys
+src = sys.stdin.read()
+tree = ast.parse(src)
+ns = {}
+for node in tree.body:
+    if isinstance(node, ast.FunctionDef) and node.name == "filter_h3_requirements_lines":
+        mod = ast.Module(body=[node], type_ignores=[])
+        exec(compile(mod, "<cell2>", "exec"), ns)
+
+filt = ns["filter_h3_requirements_lines"]
+res_vg = filt(
+    ["transformers>=4.50.0", "huggingface-hub>=0.30.0", "torch>=2.5.0", "torchsde"],
+    preserve_bgm_transformers=True,
+    transformers_pin="transformers==4.57.3",
+)
+assert res_vg == ["transformers==4.57.3", "huggingface-hub>=0.34.0,<1.0", "torchsde"], f"Unexpected: {res_vg}"
+print("CELL2_VOICE_GEN_OK")
+`;
+  assert.equal(runPy(cell2PyTest, cell2Src), "CELL2_VOICE_GEN_OK");
+
+  // 5. Real Python AST-extracted behavior tests for Cell 3 voice_gen helpers + end-to-end mocked handle_voice_gen
+  const cell3PyTest = `
+import ast, hashlib, json, math, os, random, re, shutil, subprocess, sys, tempfile, threading, types
+from pathlib import Path
+from typing import Any
+
+src = sys.stdin.read()
+tree = ast.parse(src)
+wanted_assigns = {"_QWEN_TTS_LANG_MAP", "_VOICE_GEN_MAX_SEED", "_DEFAULT_VOICE_DESIGN_INSTRUCT"}
+wanted_defs = {
+    "JobCancelledError",
+    "is_job_cancelled",
+    "check_cancelled",
+    "map_qwen_tts_language",
+    "resolve_voice_gen_seed",
+    "format_srt_timestamp",
+    "build_voice_gen_srt",
+    "_build_voice_anchor_text",
+    "_plan_script_timeline",
+    "_extract_qwen_wav_1d",
+    "_trim_audio_silence",
+    "_normalize_voice_peak",
+    "_resample_audio_1d",
+    "_apply_voice_speed",
+    "_ensure_wav_ref_audio",
+    "_apply_voice_gen_seed",
+    "_load_qwen3_tts_model",
+    "handle_voice_gen",
+}
+
+events = {
+    "unloaded": 0,
+    "loaded_repos": [],
+    "loaded_dtypes": [],
+    "design_calls": [],
+    "clone_prompt_calls": [],
+    "clone_gen_calls": [],
+    "written_wavs": [],
+    "progress": [],
+}
+
+ns: dict[str, Any] = {
+    "Any": Any,
+    "Path": Path,
+    "random": random,
+    "re": re,
+    "shutil": shutil,
+    "subprocess": subprocess,
+    "GPU_INFO": {"isT4": False, "vramTotalGb": 24.0},
+    "LOADED_MODEL_TAG": None,
+    "LOADED_MODEL_REFS": {},
+}
+
+def _fake_unload():
+    events["unloaded"] += 1
+    ns["LOADED_MODEL_REFS"].clear()
+    ns["LOADED_MODEL_TAG"] = None
+
+def _fake_set_progress(job, pct, msg):
+    events["progress"].append((pct, msg))
+
+def _fake_sha256(p):
+    return hashlib.sha256(Path(p).read_bytes()).hexdigest()
+
+ns["unload_current_model"] = _fake_unload
+ns["set_job_progress"] = _fake_set_progress
+ns["compute_sha256"] = _fake_sha256
+
+for node in tree.body:
+    if isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name) and node.target.id in wanted_assigns:
+        exec(compile(ast.Module(body=[node], type_ignores=[]), "<cell3_vg>", "exec"), ns)
+    elif isinstance(node, ast.Assign) and any(isinstance(t, ast.Name) and t.id in wanted_assigns for t in node.targets):
+        exec(compile(ast.Module(body=[node], type_ignores=[]), "<cell3_vg>", "exec"), ns)
+    elif isinstance(node, (ast.FunctionDef, ast.ClassDef)) and node.name in wanted_defs:
+        exec(compile(ast.Module(body=[node], type_ignores=[]), "<cell3_vg>", "exec"), ns)
+
+assert wanted_defs.issubset(ns.keys()), f"Missing voice_gen defs: {wanted_defs - set(ns.keys())}"
+
+# 5a. map_qwen_tts_language
+lang_fn = ns["map_qwen_tts_language"]
+assert lang_fn("zh") == "Chinese"
+assert lang_fn("ZH-CN") == "Chinese"
+assert lang_fn("ja") == "Japanese"
+assert lang_fn("EN") == "English"
+assert lang_fn("ko") == "Korean"
+assert lang_fn("auto") == "Auto"
+assert lang_fn("unknown_lang") == "Auto"
+assert lang_fn(None) == "Auto"
+
+# 5b. resolve_voice_gen_seed
+seed_fn = ns["resolve_voice_gen_seed"]
+rset = {seed_fn(None) for _ in range(16)}
+assert len(rset) > 1 and all(1 <= s <= 2147483647 for s in rset)
+assert seed_fn(42) == 42
+assert seed_fn(" 12345 ") == 12345
+assert seed_fn(-5) == 0
+assert seed_fn(9999999999) == 2147483647
+for bad in [True, False, "abc", 1.5]:
+    ok = False
+    try:
+        seed_fn(bad)
+    except ValueError:
+        ok = True
+    assert ok, f"Expected ValueError for seed {bad!r}"
+
+# 5c. format_srt_timestamp & build_voice_gen_srt
+ts_fn = ns["format_srt_timestamp"]
+assert ts_fn(0.0) == "00:00:00,000"
+assert ts_fn(1.9999) == "00:00:02,000"  # must roll over cleanly, never 00:00:01,1000
+assert ts_fn(3661.257) == "01:01:01,257"
+
+srt_fn = ns["build_voice_gen_srt"]
+srt_out = srt_fn([
+    {"startSec": 0.25, "endSec": 2.8, "speaker": "林岚", "text": "出发吧！"},
+    {"startSec": 5.42, "endSec": 7.1, "speaker": "夜刃", "text": "小心前方。"},
+], speaker_prefix=True)
+assert "1\\n00:00:00,250 --> 00:00:02,800\\n林岚：出发吧！" in srt_out
+assert "2\\n00:00:05,420 --> 00:00:07,100\\n夜刃：小心前方。" in srt_out
+srt_no_prefix = srt_fn([{"startSec": 0.0, "endSec": 1.5, "speaker": "林岚", "text": "独白"}], speaker_prefix=False)
+assert srt_no_prefix.strip().endswith("独白") and "林岚：" not in srt_no_prefix
+
+# 5d. _plan_script_timeline: sorting, fit_to_clip_slot (clamped <= 1.28x), non-overlap >= 0.08s
+plan_fn = ns["_plan_script_timeline"]
+plan = plan_fn([
+    {"clipIndex": 2, "offsetSec": 0.25, "character": "b", "speaker": "B", "text": "第二句", "durationSec": 2.0},
+    {"clipIndex": 1, "offsetSec": 0.25, "character": "a", "speaker": "A", "text": "第一句很长", "durationSec": 7.0},
+    {"clipIndex": 1, "offsetSec": 4.0,  "character": "b", "speaker": "B", "text": "紧接其后", "durationSec": 1.5},
+], clip_duration_sec=5.17, fit_to_clip_slot=True, max_fit_speed=1.28)
+pl = plan["placed"]
+assert [p["text"] for p in pl] == ["第一句很长", "紧接其后", "第二句"]
+assert pl[0]["fitSpeed"] == 1.28  # clamped at max 1.28x
+assert pl[1]["actualStartSec"] >= pl[0]["actualEndSec"] + 0.079
+assert pl[2]["actualStartSec"] >= pl[1]["actualEndSec"] + 0.079
+assert plan["totalDurationSec"] >= 2 * 5.17
+
+# 5e. End-to-end mocked handle_voice_gen (single VoiceDesign, single Base clone, script multi-character)
+# Use lightweight pure-Python stubs when numpy/torch/soundfile aren't installed, or real numpy if present
+try:
+    import numpy as _real_np
+    has_np = True
+except ImportError:
+    has_np = False
+
+if has_np:
+    saved_mods = {k: sys.modules.get(k) for k in ("torch", "soundfile", "qwen_tts")}
+    fake_torch = types.ModuleType("torch")
+    fake_torch.float16 = "float16"
+    fake_torch.bfloat16 = "bfloat16"
+    fake_torch.manual_seed = lambda s: None
+    fake_torch.cuda = types.SimpleNamespace(is_available=lambda: True, manual_seed_all=lambda s: None)
+
+    fake_sf = types.ModuleType("soundfile")
+    def _fake_write(path_str, data, sr, subtype=None):
+        events["written_wavs"].append((Path(path_str).name, int(sr), int(len(data)), subtype))
+        Path(path_str).write_bytes(b"RIFF_MOCK_WAV_" + str(len(data)).encode("ascii"))
+    fake_sf.write = _fake_write
+
+    class _FakeQwenModel:
+        def __init__(self, repo_id):
+            self.repo_id = repo_id
+        @classmethod
+        def from_pretrained(cls, repo_id, **kwargs):
+            # Simulate a version requiring torch_dtype on the 2nd call to test fallback
+            if "dtype" in kwargs and len(events["loaded_repos"]) == 1:
+                raise TypeError("unexpected keyword argument 'dtype'")
+            events["loaded_repos"].append(repo_id)
+            events["loaded_dtypes"].append(kwargs.get("dtype") or kwargs.get("torch_dtype"))
+            return cls(repo_id)
+        def generate_voice_design(self, text, language, instruct):
+            events["design_calls"].append((text, language, instruct))
+            # 1.2s active sine wave padded with 0.2s silence on both ends @ 24000Hz
+            sr = 24000
+            t = _real_np.linspace(0.0, 1.2, int(sr * 1.2), dtype=_real_np.float32)
+            tone = 0.5 * _real_np.sin(2.0 * math.pi * 440.0 * t)
+            pad = _real_np.zeros(int(sr * 0.2), dtype=_real_np.float32)
+            return [_real_np.concatenate([pad, tone, pad])], sr
+        def create_voice_clone_prompt(self, ref_audio, ref_text=None, x_vector_only_mode=False):
+            events["clone_prompt_calls"].append((Path(ref_audio).name, ref_text, bool(x_vector_only_mode)))
+            return {"ref": ref_audio, "xvec": bool(x_vector_only_mode)}
+        def generate_voice_clone(self, text, language, voice_clone_prompt):
+            events["clone_gen_calls"].append((text, language, voice_clone_prompt["xvec"]))
+            sr = 24000
+            t = _real_np.linspace(0.0, 1.0, sr, dtype=_real_np.float32)
+            tone = 0.6 * _real_np.sin(2.0 * math.pi * 330.0 * t)
+            return [tone], sr
+
+    fake_qwen = types.ModuleType("qwen_tts")
+    fake_qwen.Qwen3TTSModel = _FakeQwenModel
+
+    sys.modules["torch"] = fake_torch
+    sys.modules["soundfile"] = fake_sf
+    sys.modules["qwen_tts"] = fake_qwen
+    orig_which = shutil.which
+    shutil.which = lambda _cmd: None  # avoid invoking external ffmpeg in unit test
+    try:
+        with tempfile.TemporaryDirectory() as td:
+            td_p = Path(td)
+            job = {"cancel_event": threading.Event()}
+
+            # Case 1: Single mode VoiceDesign on L4 (bfloat16)
+            out1 = td_p / "single_vd"
+            out1.mkdir()
+            res1 = ns["handle_voice_gen"](job, {
+                "mode": "single",
+                "text": "你好，欢迎来到流光工作室。",
+                "language": "zh",
+                "voiceInstruct": "清亮温柔的少女音",
+                "seed": None,
+            }, {}, out1)
+            assert res1["primaryPath"].is_file()
+            m1 = res1["outputMeta"]
+            assert m1["mimeType"] == "audio/wav" and m1["sampleRate"] == 24000
+            assert 1 <= m1["effectiveSeed"] <= 2147483647
+            assert "00:00:00,000 -->" in m1["subtitles"] and "你好，欢迎来到流光工作室。" in m1["subtitles"]
+            assert events["loaded_repos"][-1] == "Qwen/Qwen3-TTS-12Hz-1.7B-VoiceDesign"
+            assert events["loaded_dtypes"][-1] == "bfloat16"
+            assert events["unloaded"] >= 1
+
+            # Case 2: Single mode Base clone on T4 (float16 + torch_dtype fallback + x_vector_only_mode=True)
+            ns["GPU_INFO"] = {"isT4": True, "vramTotalGb": 16.0}
+            ref_wav = td_p / "ref_sample.wav"
+            ref_wav.write_bytes(b"RIFF_REF")
+            out2 = td_p / "single_clone"
+            out2.mkdir()
+            res2 = ns["handle_voice_gen"](job, {
+                "mode": "single",
+                "text": "Testing cloned voice.",
+                "language": "en",
+                "seed": 777,
+            }, {"refAudio": ref_wav}, out2)
+            assert res2["outputMeta"]["effectiveSeed"] == 777
+            assert events["loaded_repos"][-1] == "Qwen/Qwen3-TTS-12Hz-1.7B-Base"
+            assert events["loaded_dtypes"][-1] == "float16"
+            assert events["clone_prompt_calls"][-1] == ("ref_sample.wav", None, True)
+            assert events["clone_gen_calls"][-1] == ("Testing cloned voice.", "English", True)
+
+            # Case 3: Script mode multi-character dubbing desk
+            # Hero (VoiceDesign, 2 lines -> Phase A anchor + Phase B Base clone)
+            # Villain (uploaded refAudio + refText -> Phase B Base clone with x_vector_only=False)
+            # Guide (VoiceDesign, 1 line >= 6 chars -> Phase A anchor reused directly!)
+            events["loaded_repos"].clear()
+            events["design_calls"].clear()
+            events["clone_prompt_calls"].clear()
+            events["clone_gen_calls"].clear()
+            unloads_before = events["unloaded"]
+            ns["GPU_INFO"] = {"isT4": False, "vramTotalGb": 24.0}
+            villain_ref = td_p / "villain.wav"
+            villain_ref.write_bytes(b"RIFF_VIL")
+            out3 = td_p / "script_out"
+            out3.mkdir()
+            res3 = ns["handle_voice_gen"](job, {
+                "mode": "script",
+                "clipDurationSec": 5.17,
+                "seed": 2026,
+                "characters": [
+                    {"id": "hero", "name": "林岚", "language": "zh", "instruct": "热血少年音"},
+                    {"id": "villain", "name": "黑曜", "language": "zh", "refAudioField": "charRef_villain", "refText": "哼，不自量力。"},
+                    {"id": "guide", "name": "旁白", "language": "zh", "instruct": "沉稳磁性旁白"},
+                ],
+                "lines": [
+                    {"clipIndex": 1, "offsetSec": 0.25, "character": "guide", "text": "故事从黎明前的废墟开始。"},
+                    {"clipIndex": 1, "offsetSec": 2.00, "character": "hero", "text": "绝不能在这里停下！"},
+                    {"clipIndex": 2, "offsetSec": 0.30, "character": "villain", "text": "那就让我看看你的觉悟。"},
+                    {"clipIndex": 2, "offsetSec": 2.20, "character": "hero", "text": "接招吧，烈风斩！"},
+                ],
+            }, {"charRef_villain": villain_ref}, out3)
+            m3 = res3["outputMeta"]
+            assert res3["primaryPath"].is_file()
+            assert m3["effectiveSeed"] == 2026
+            assert m3["sampleRate"] == 24000
+            assert m3["durationSec"] >= 2 * 5.17 - 0.01
+            assert len(m3["lineTimings"]) == 4
+            # Verify Phase A loaded VoiceDesign once, unloaded, then Phase B loaded Base once
+            assert events["loaded_repos"] == [
+                "Qwen/Qwen3-TTS-12Hz-1.7B-VoiceDesign",
+                "Qwen/Qwen3-TTS-12Hz-1.7B-Base",
+            ], f"Unexpected model load sequence: {events['loaded_repos']}"
+            assert events["unloaded"] >= unloads_before + 2
+            # Phase A designed 2 anchors (guide + hero); Phase B cloned 3 lines (hero x2 + villain x1), NOT guide!
+            assert len(events["design_calls"]) == 2
+            assert len(events["clone_prompt_calls"]) == 2  # hero + villain (once per character)
+            assert len(events["clone_gen_calls"]) == 3
+            # Verify non-overlapping timings & SRT speaker prefixes
+            lt = m3["lineTimings"]
+            for i in range(1, len(lt)):
+                assert lt[i]["startSec"] >= lt[i - 1]["endSec"] + 0.075, f"Overlap between lines {i-1} and {i}: {lt}"
+            assert "旁白：故事从黎明前的废墟开始。" in m3["subtitles"]
+            assert "林岚：绝不能在这里停下！" in m3["subtitles"]
+            assert "黑曜：那就让我看看你的觉悟。" in m3["subtitles"]
+            assert "林岚：接招吧，烈风斩！" in m3["subtitles"]
+            assert not (out3 / "_tmp_voice").exists(), "tmp_dir must be cleaned up after script success"
+
+            # Case 4: Error / cancellation path must still clean up tmp_dir via finally
+            out4 = td_p / "err_cleanup"
+            out4.mkdir()
+            raised_err = False
+            try:
+                ns["handle_voice_gen"](job, {"mode": "single", "text": ""}, {}, out4)
+            except ValueError:
+                raised_err = True
+            assert raised_err, "Empty text in single mode must raise ValueError"
+            assert not (out4 / "_tmp_voice").exists(), "tmp_dir must be cleaned up even on error"
+
+            out5 = td_p / "cancel_cleanup"
+            out5.mkdir()
+            cancelled_job = {"cancel_event": threading.Event()}
+            cancelled_job["cancel_event"].set()
+            raised_cancel = False
+            try:
+                ns["handle_voice_gen"](cancelled_job, {"mode": "single", "text": "cancelled"}, {}, out5)
+            except ns["JobCancelledError"]:
+                raised_cancel = True
+            assert raised_cancel, "Cancelled job must raise JobCancelledError"
+            assert not (out5 / "_tmp_voice").exists(), "tmp_dir must be cleaned up on cancellation"
+    finally:
+        shutil.which = orig_which
+        for k, v in saved_mods.items():
+            if v is None:
+                sys.modules.pop(k, None)
+            else:
+                sys.modules[k] = v
+
+print("CELL3_VOICE_GEN_OK")
+`;
+  assert.equal(runPy(cell3PyTest, cell3Src), "CELL3_VOICE_GEN_OK");
+
+  // 6. All 4 GPU notebook variants must stay byte-identical in cells
+  const colabDir = path.dirname(NOTEBOOK_PATH);
+  for (const { file, gpuType } of [
+    { file: "google_flow_worker_g4.ipynb", gpuType: "G4" },
+    { file: "google_flow_worker_a100.ipynb", gpuType: "A100" },
+    { file: "google_flow_worker_t4.ipynb", gpuType: "T4" },
+  ]) {
+    const variantNb = JSON.parse(fs.readFileSync(path.join(colabDir, file), "utf8"));
+    assert.equal(variantNb.metadata?.colab?.gpuType, gpuType);
+    assert.deepEqual(variantNb.cells, nb.cells, `${file} cells drifted from google_flow_worker.ipynb`);
+  }
+});

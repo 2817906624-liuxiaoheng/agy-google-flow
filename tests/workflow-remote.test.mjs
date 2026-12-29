@@ -33,6 +33,10 @@ import {
   NODE_TYPES,
   PORT_COLORS,
   PORT_TYPES,
+  REMOTE_DEFERRED_NODE_TYPES,
+  VoiceGenCharacterSchema,
+  VoiceGenConfigSchema,
+  VoiceGenLineSchema,
   getNodePortSpec,
   projectSanitizedWorkflowForExport,
   validateWorkflowGraph,
@@ -3700,4 +3704,433 @@ test("v1.4 Phase 2: effectiveSeed propagation (RemoteWorkerClient + FlowWorkflow
   assert.equal(submittedJobs[0].files.refAudio, undefined);
   assert.equal(submittedJobs[1].files.refAudio, c1Out.audio);
   assert.equal(waited.run.nodeStates.h3_c2.outputs.seed, 24680);
+});
+
+test("voice_gen schema, ports, export sanitization, deferral, waiting_worker, and end-to-end wiring into video_concat", async (t) => {
+  // 1. Schema defaults & validation for single and script modes
+  assert.ok(NODE_TYPES.includes("voice_gen"));
+  assert.ok(REMOTE_DEFERRED_NODE_TYPES.has("voice_gen"));
+
+  const singleDefaults = VoiceGenConfigSchema.parse({});
+  assert.equal(singleDefaults.mode, "single");
+  assert.equal(singleDefaults.language, "zh");
+  assert.equal(singleDefaults.clipDurationSec, 5.17);
+  assert.equal(singleDefaults.speed, 1.0);
+  assert.equal(singleDefaults.generateSubtitles, true);
+  assert.equal(singleDefaults.speakerPrefixInSubtitles, true);
+  assert.equal(singleDefaults.fitToClipSlot, true);
+  assert.equal(singleDefaults.seed, null);
+
+  const scriptCfg = VoiceGenConfigSchema.parse({
+    mode: "script",
+    language: "zh",
+    clipDurationSec: 5.17,
+    characters: [
+      {
+        id: "hero",
+        name: "林深",
+        instruct: "沉稳低沉的青年男声",
+        refAudioPath: "C:\\Users\\alice\\voices\\hero_ref.wav",
+        refText: "你好世界",
+      },
+      {
+        id: "heroine",
+        name: "苏晚",
+        language: "zh",
+        instruct: "清澈温柔的少女声线",
+      },
+    ],
+    lines: [
+      { clipIndex: 1, offsetSec: 0.3, character: "hero", text: "雨快停了。" },
+      { clipIndex: 2, offsetSec: 0.2, startSec: null, character: "苏晚", text: "我们走吧。", instruct: "轻声微笑" },
+    ],
+    seed: 12345,
+  });
+  assert.equal(scriptCfg.characters.length, 2);
+  assert.equal(scriptCfg.lines.length, 2);
+  assert.ok(VoiceGenCharacterSchema.safeParse({ id: "c1", name: "甲" }).success);
+  assert.ok(VoiceGenLineSchema.safeParse({ clipIndex: 1, character: "c1", text: "台词" }).success);
+  assert.equal(VoiceGenLineSchema.safeParse({ clipIndex: 0, character: "c1", text: "台词" }).success, false);
+
+  // 2. Ports for voice_gen & upgraded video_concat
+  const voicePorts = getNodePortSpec({ type: "voice_gen" });
+  assert.deepEqual(
+    voicePorts.inputs.map((p) => [p.id, p.type]),
+    [
+      ["script", "text"],
+      ["refAudio", "audio"],
+    ]
+  );
+  assert.deepEqual(
+    voicePorts.outputs.map((p) => [p.id, p.type]),
+    [
+      ["audio", "audio"],
+      ["subtitles", "text"],
+    ]
+  );
+
+  const concatPorts = getNodePortSpec({ type: "video_concat", data: { config: { slots: ["clip_1", "clip_2"] } } });
+  assert.deepEqual(
+    concatPorts.inputs.map((p) => [p.id, p.type]),
+    [
+      ["clip_1", "video"],
+      ["clip_2", "video"],
+      ["bgm", "audio"],
+      ["voice", "audio"],
+      ["subtitles", "text"],
+    ]
+  );
+
+  // 3. Export sanitization strips both top-level refAudioPath and characters[].refAudioPath
+  const sanitized = projectSanitizedWorkflowForExport({
+    id: "wf_voice_export",
+    name: "Voice Export",
+    description: "",
+    isPreset: false,
+    createdAt: "2026-12-29T00:00:00.000Z",
+    updatedAt: "2026-12-29T00:00:00.000Z",
+    nodes: [
+      {
+        id: "v_single",
+        type: "voice_gen",
+        position: { x: 0, y: 0 },
+        data: {
+          config: {
+            mode: "single",
+            text: "测试",
+            refAudioPath: "/Users/alice/audio/single_ref.wav",
+            characters: [
+              { id: "c1", name: "角色一", refAudioPath: "C:\\Users\\alice\\audio\\c1_ref.mp3" },
+              { id: "c2", name: "角色二", refAudioPath: "" },
+            ],
+          },
+        },
+      },
+    ],
+    edges: [],
+  });
+  const expVoice = sanitized.workflow.nodes[0].data.config;
+  assert.equal(expVoice.refAudioPath, "");
+  assert.equal(expVoice.refAudioPlaceholderFilename, "single_ref.wav");
+  assert.equal(expVoice.characters[0].refAudioPath, "");
+  assert.equal(expVoice.characters[0].refAudioPlaceholderFilename, "c1_ref.mp3");
+  assert.equal(expVoice.characters[1].refAudioPath, "");
+  assert.equal(expVoice.characters[1].refAudioPlaceholderFilename, "");
+
+  // 4. validateWorkflowGraph defers voice_gen behind Flow nodes
+  const deferredGraph = validateWorkflowGraph({
+    nodes: [
+      { id: "v_gen", type: "voice_gen", position: { x: 0, y: 0 }, data: { config: { mode: "single", text: "你好" } } },
+      { id: "p_img", type: "prompt", position: { x: 0, y: 100 }, data: { config: { text: "anime girl" } } },
+      { id: "img_1", type: "image_gen", position: { x: 200, y: 100 }, data: { config: {} } },
+    ],
+    edges: [{ id: "e1", source: "p_img", sourceHandle: "out", target: "img_1", targetHandle: "prompt" }],
+  });
+  assert.ok(
+    deferredGraph.topoOrder.indexOf("img_1") < deferredGraph.topoOrder.indexOf("v_gen"),
+    "voice_gen should be deferred after Flow image_gen node"
+  );
+
+  // 5. waiting_worker reports requiredCapabilities: ["voice_gen"]
+  const waitDir = makeTempDir("gf-wf-voice-wait-");
+  t.after(() => fs.rmSync(waitDir, { recursive: true, force: true }));
+  const waitStore = new FlowStore(waitDir);
+  const waitWfStore = new FlowWorkflowStore(waitDir);
+  const waitJobRunner = new FlowJobRunner({ store: waitStore, browserMgr: null });
+  const waitRunner = new FlowWorkflowRunner({
+    store: waitStore,
+    workflowStore: waitWfStore,
+    jobRunner: waitJobRunner,
+  });
+  const waitWf = waitWfStore.saveWorkflow({
+    name: "Voice Wait Worker",
+    nodes: [
+      { id: "vg1", type: "voice_gen", position: { x: 0, y: 0 }, data: { config: { mode: "single", text: "你好" } } },
+    ],
+    edges: [],
+  });
+  const waitStarted = waitRunner.startRun({ workflowId: waitWf.id });
+  const waitRes = await waitRunner.waitForRun(waitStarted.run.id, 5000);
+  assert.equal(waitRes.run.status, "waiting_worker");
+  assert.equal(waitRes.run.waitingNodeId, "vg1");
+  assert.deepEqual(waitRes.run.nodeStates.vg1.outputs.requiredCapabilities, ["voice_gen"]);
+
+  // 6. End-to-end mocked remote runner: voice_gen (script mode with char refAudio) -> video_concat (voice + subtitles)
+  const submittedJobs = [];
+  const generatedSrt = [
+    "1",
+    "00:00:00,250 --> 00:00:02,100",
+    "林深：雨快停了。",
+    "",
+    "2",
+    "00:00:05,420 --> 00:00:07,000",
+    "苏晚：我们走吧。",
+    "",
+  ].join("\n");
+
+  const mockFactory = () => ({
+    healthCheck: async () => ({
+      ok: true,
+      gpuName: "NVIDIA L4",
+      vramTotalGb: 24,
+      vramFreeGb: 20,
+      capabilities: ["voice_gen"],
+    }),
+    submitJob: async ({ taskType, idempotencyKey, params, files }) => {
+      const jobId = `rj_voice_${submittedJobs.length + 1}`;
+      submittedJobs.push({ jobId, taskType, idempotencyKey, params, files });
+      return { jobId, status: "queued" };
+    },
+    pollJobUntilDone: async (jobId) => ({
+      jobId,
+      status: "completed",
+      progress: 100,
+      runtimeSec: 4.5,
+      effectiveSeed: 778899,
+      outputMeta: {
+        filename: "dialogue_mix.wav",
+        mimeType: "audio/wav",
+        subtitles: generatedSrt,
+      },
+    }),
+    downloadArtifact: async (jobId, destPath) => {
+      fs.mkdirSync(path.dirname(destPath), { recursive: true });
+      const payload = Buffer.from(`wav-voice-${jobId}`);
+      fs.writeFileSync(destPath, payload);
+      return {
+        path: destPath,
+        bytes: payload.length,
+        sha256: crypto.createHash("sha256").update(payload).digest("hex"),
+        mimeType: "audio/wav",
+      };
+    },
+    cancelJob: async () => ({ ok: true }),
+    shutdown: async () => ({ ok: true }),
+  });
+
+  const { dir, workflowStore, runner, concatCalls } = setupRunnerEnv(t, {
+    remoteWorkerClientFactory: mockFactory,
+  });
+
+  const clip1Path = path.join(dir, "shot1.mp4");
+  const clip2Path = path.join(dir, "shot2.mp4");
+  const heroRefWav = path.join(dir, "hero_ref.wav");
+  const bgmWav = path.join(dir, "bgm.wav");
+  fs.writeFileSync(clip1Path, Buffer.from("mp4-shot-1"));
+  fs.writeFileSync(clip2Path, Buffer.from("mp4-shot-2"));
+  fs.writeFileSync(heroRefWav, Buffer.from("wav-hero-ref-v1"));
+  fs.writeFileSync(bgmWav, Buffer.from("wav-bgm"));
+
+  const e2eWf = workflowStore.saveWorkflow({
+    name: "VoiceGen Script -> VideoConcat 3-Track",
+    nodes: [
+      { id: "v1", type: "video_input", position: { x: 0, y: 0 }, data: { config: { videoPath: clip1Path, precompress: false, targetResolution: "original" } } },
+      { id: "v2", type: "video_input", position: { x: 0, y: 120 }, data: { config: { videoPath: clip2Path, precompress: false, targetResolution: "original" } } },
+      {
+        id: "vg",
+        type: "voice_gen",
+        position: { x: 0, y: 260 },
+        data: {
+          config: {
+            mode: "script",
+            language: "zh",
+            clipDurationSec: 5.17,
+            characters: [
+              { id: "hero", name: "林深", instruct: "沉稳男声", refAudioPath: heroRefWav, refText: "参考台词" },
+              { id: "heroine", name: "苏晚", instruct: "温柔女声" },
+            ],
+            lines: [
+              { clipIndex: 1, offsetSec: 0.25, character: "hero", text: "雨快停了。" },
+              { clipIndex: 2, offsetSec: 0.25, character: "苏晚", text: "我们走吧。" },
+            ],
+            seed: null,
+          },
+        },
+      },
+      {
+        id: "cat",
+        type: "video_concat",
+        position: { x: 360, y: 120 },
+        data: {
+          config: {
+            slots: ["clip_1", "clip_2"],
+            bgmPath: bgmWav,
+            bgmVolume: 0.3,
+            muteOriginalAudio: false,
+            originalAudioVolume: 0.25,
+            voiceVolume: 1.15,
+            loudnessNormalize: true,
+            bgmDucking: true,
+            subtitleText: "fallback-subtitle-must-be-overridden",
+          },
+        },
+      },
+      { id: "out", type: "output", position: { x: 680, y: 120 }, data: { config: { label: "成片" } } },
+    ],
+    edges: [
+      { id: "e1", source: "v1", sourceHandle: "video", target: "cat", targetHandle: "clip_1" },
+      { id: "e2", source: "v2", sourceHandle: "video", target: "cat", targetHandle: "clip_2" },
+      { id: "e3", source: "vg", sourceHandle: "audio", target: "cat", targetHandle: "voice" },
+      { id: "e4", source: "vg", sourceHandle: "subtitles", target: "cat", targetHandle: "subtitles" },
+      { id: "e5", source: "cat", sourceHandle: "video", target: "out", targetHandle: "media" },
+    ],
+  });
+
+  const { run: e2eRun } = runner.startRun({ workflowId: e2eWf.id });
+  const e2eWaited = await runner.waitForRun(e2eRun.id, { timeoutMs: 10000 });
+  assert.equal(e2eWaited.run.status, "completed", e2eWaited.run.error);
+
+  // voice_gen submitted per-character ref audio as charRefAudio_0 and NEVER exposed host path in params
+  assert.equal(submittedJobs.length, 1);
+  assert.equal(submittedJobs[0].taskType, "voice_gen");
+  assert.equal(submittedJobs[0].files.charRefAudio_0, heroRefWav);
+  assert.equal(submittedJobs[0].params.characters[0].refAudioField, "charRefAudio_0");
+  assert.equal("refAudioPath" in submittedJobs[0].params.characters[0], false);
+  assert.equal(JSON.stringify(submittedJobs[0].params).includes(heroRefWav), false);
+
+  // voice_gen outputs include audio (.wav), subtitles (SRT string), and propagated seed
+  const vgOut = e2eWaited.run.nodeStates.vg.outputs;
+  assert.ok(vgOut.audio.endsWith(".wav"));
+  assert.equal(fs.existsSync(vgOut.audio), true);
+  assert.equal(vgOut.subtitles, generatedSrt);
+  assert.equal(vgOut.seed, 778899);
+
+  // video_concat received wired voice, wired subtitles (overriding cfg.subtitleText), voiceVolume, originalAudioVolume
+  assert.equal(concatCalls.length, 1);
+  assert.equal(concatCalls[0].voicePath, vgOut.audio);
+  assert.equal(concatCalls[0].voiceVolume, 1.15);
+  assert.equal(concatCalls[0].originalAudioVolume, 0.25);
+  assert.equal(concatCalls[0].subtitleText, generatedSrt.trim());
+  assert.equal(concatCalls[0].subtitlePath, "");
+  assert.equal(concatCalls[0].loudnessNormalize, true);
+  assert.equal(concatCalls[0].bgmDucking, true);
+
+  // Second run hits cache (no extra remote submission), then modifying hero_ref.wav invalidates cache
+  const { run: cachedRun } = runner.startRun({ workflowId: e2eWf.id });
+  const cachedWaited = await runner.waitForRun(cachedRun.id, { timeoutMs: 10000 });
+  assert.equal(cachedWaited.run.status, "completed");
+  assert.equal(cachedWaited.run.nodeStates.vg.cached, true);
+  assert.equal(submittedJobs.length, 1);
+
+  fs.writeFileSync(heroRefWav, Buffer.from("wav-hero-ref-v2-modified-content"));
+  const { run: dirtyRun } = runner.startRun({ workflowId: e2eWf.id });
+  const dirtyWaited = await runner.waitForRun(dirtyRun.id, { timeoutMs: 10000 });
+  assert.equal(dirtyWaited.run.status, "completed");
+  assert.equal(dirtyWaited.run.nodeStates.vg.cached, false);
+  assert.equal(submittedJobs.length, 2);
+
+  // Validation: script mode rejects undefined character reference
+  const badCharWf = workflowStore.saveWorkflow({
+    name: "Bad Voice Character",
+    nodes: [
+      {
+        id: "vg_bad",
+        type: "voice_gen",
+        position: { x: 0, y: 0 },
+        data: {
+          config: {
+            mode: "script",
+            characters: [{ id: "hero", name: "林深" }],
+            lines: [{ clipIndex: 1, character: "ghost_char", text: "不存在的角色" }],
+          },
+        },
+      },
+    ],
+    edges: [],
+  });
+  const { run: badRun } = runner.startRun({ workflowId: badCharWf.id });
+  const badWaited = await runner.waitForRun(badRun.id, { timeoutMs: 5000 });
+  assert.equal(badWaited.run.status, "failed");
+  assert.equal(badWaited.run.errorCode, "INVALID_ARGUMENT");
+
+  // Regression P1-1: saving a draft voice_gen script node with empty character name / empty line text succeeds at schema save time,
+  // and fails cleanly with INVALID_ARGUMENT at execution time
+  const draftWf = workflowStore.saveWorkflow({
+    name: "Draft VoiceGen Script Node",
+    nodes: [
+      {
+        id: "vg_draft",
+        type: "voice_gen",
+        position: { x: 0, y: 0 },
+        data: {
+          config: {
+            mode: "script",
+            characters: [{ id: "hero", name: "林深" }, { id: "draft_c", name: "" }],
+            lines: [{ clipIndex: 1, character: "hero", text: "" }],
+          },
+        },
+      },
+    ],
+    edges: [],
+  });
+  const savedDraftCfg = draftWf.nodes[0].data.config;
+  assert.equal(savedDraftCfg.characters[1].name, "");
+  assert.equal(savedDraftCfg.lines[0].text, "");
+  assert.ok(VoiceGenCharacterSchema.safeParse({ id: "c_empty", name: "" }).success);
+  assert.ok(VoiceGenLineSchema.safeParse({ clipIndex: 1, character: "", text: "" }).success);
+  const { run: draftRun } = runner.startRun({ workflowId: draftWf.id });
+  const draftWaited = await runner.waitForRun(draftRun.id, { timeoutMs: 5000 });
+  assert.equal(draftWaited.run.status, "failed");
+  assert.equal(draftWaited.run.errorCode, "INVALID_ARGUMENT");
+
+  // Regression P1-2: video_concat with wired subtitles edge outputting "" is authoritative and ignores stale cfg.subtitleText / cfg.subtitlePath
+  const staleSubFile = path.join(dir, "stale_must_be_ignored.srt");
+  fs.writeFileSync(staleSubFile, "1\n00:00:00,000 --> 00:00:01,000\nSTALE FILE\n", "utf8");
+  const { workflowStore: emptySubWfStore, runner: emptySubRunner, concatCalls: emptySubConcatCalls } =
+    setupRunnerEnv(t, {
+      remoteWorkerClientFactory: () => ({
+        healthCheck: async () => ({
+          ok: true,
+          gpuName: "NVIDIA L4",
+          vramTotalGb: 24,
+          vramFreeGb: 20,
+          capabilities: ["voice_gen"],
+        }),
+        submitJob: async () => ({ jobId: "rj_nosub_1", status: "queued" }),
+        pollJobUntilDone: async (jobId) => ({
+          jobId,
+          status: "completed",
+          progress: 100,
+          runtimeSec: 2,
+          outputMeta: { filename: "nosub.wav", mimeType: "audio/wav", subtitles: "" },
+        }),
+        downloadArtifact: async (_jobId, destPath) => {
+          fs.mkdirSync(path.dirname(destPath), { recursive: true });
+          fs.writeFileSync(destPath, Buffer.from("wav-nosub"));
+          return { path: destPath, bytes: 9, sha256: "ok", mimeType: "audio/wav" };
+        },
+        cancelJob: async () => ({ ok: true }),
+        shutdown: async () => ({ ok: true }),
+      }),
+    });
+  const emptySubWf = emptySubWfStore.saveWorkflow({
+    name: "Wired Empty Subtitles Authoritative",
+    nodes: [
+      { id: "v1", type: "video_input", position: { x: 0, y: 0 }, data: { config: { videoPath: clip1Path, precompress: false, targetResolution: "original" } } },
+      { id: "vg_nosub", type: "voice_gen", position: { x: 0, y: 160 }, data: { config: { mode: "single", text: "无字幕测试", generateSubtitles: false } } },
+      {
+        id: "cat_nosub",
+        type: "video_concat",
+        position: { x: 340, y: 80 },
+        data: {
+          config: {
+            slots: ["clip_1", "clip_2"],
+            subtitlePath: staleSubFile,
+            subtitleText: "1\n00:00:00,000 --> 00:00:01,000\nSTALE INLINE\n",
+          },
+        },
+      },
+    ],
+    edges: [
+      { id: "e1", source: "v1", sourceHandle: "video", target: "cat_nosub", targetHandle: "clip_1" },
+      { id: "e2", source: "vg_nosub", sourceHandle: "audio", target: "cat_nosub", targetHandle: "voice" },
+      { id: "e3", source: "vg_nosub", sourceHandle: "subtitles", target: "cat_nosub", targetHandle: "subtitles" },
+    ],
+  });
+  const { run: emptySubRun } = emptySubRunner.startRun({ workflowId: emptySubWf.id });
+  const emptySubWaited = await emptySubRunner.waitForRun(emptySubRun.id, { timeoutMs: 10000 });
+  assert.equal(emptySubWaited.run.status, "completed", emptySubWaited.run.error);
+  assert.equal(emptySubConcatCalls.length, 1);
+  assert.equal(emptySubConcatCalls[0].subtitleText, "");
+  assert.equal(emptySubConcatCalls[0].subtitlePath, "");
 });

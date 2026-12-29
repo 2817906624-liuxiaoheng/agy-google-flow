@@ -44,6 +44,7 @@ const NODE_ID_PREFIX = Object.freeze({
   minimax_h3_video: "h3vid",
   sfx_gen: "sfx",
   tts_lipsync: "lip",
+  voice_gen: "voice",
   video_matting: "matte",
 });
 
@@ -83,7 +84,7 @@ function isInsideRealDir(realTarget, dirPath) {
   }
 }
 
-function collectOutputPathsFromNodeOutputs(outputs) {
+export function collectOutputPathsFromNodeOutputs(outputs) {
   const paths = [];
   if (!outputs || typeof outputs !== "object") return paths;
   const walk = (val) => {
@@ -97,7 +98,14 @@ function collectOutputPathsFromNodeOutputs(outputs) {
     }
   };
   for (const [key, val] of Object.entries(outputs)) {
-    if (key === "jobId" || key === "creditsCost" || key === "mediaType") continue;
+    if (
+      key === "jobId" ||
+      key === "creditsCost" ||
+      key === "mediaType" ||
+      key === "subtitles"
+    ) {
+      continue;
+    }
     walk(val);
   }
   return paths;

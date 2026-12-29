@@ -194,6 +194,16 @@ const STATIC_PORT_SPECS: Record<Exclude<WorkflowNodeType, "template" | "video_co
       { id: "audio", type: "audio" },
     ],
   },
+  voice_gen: {
+    inputs: [
+      { id: "script", type: "text", accepts: ["text"], multiple: false },
+      { id: "refAudio", type: "audio", accepts: ["audio"], multiple: false },
+    ],
+    outputs: [
+      { id: "audio", type: "audio" },
+      { id: "subtitles", type: "text" },
+    ],
+  },
 };
 
 export function normalizeVideoConcatSlots(slots?: string[]): string[] {
@@ -248,7 +258,9 @@ export function getNodePortSpec(
           accepts: ["video" as const],
           multiple: false,
         })),
+        { id: "voice", type: "audio", accepts: ["audio"], multiple: false },
         { id: "bgm", type: "audio", accepts: ["audio"], multiple: false },
+        { id: "subtitles", type: "text", accepts: ["text"], multiple: false },
       ],
       outputs: [{ id: "video", type: "video" }],
     };
@@ -499,6 +511,23 @@ export function getDefaultNodeConfig(type: WorkflowNodeType): WorkflowNodeConfig
         precompress: true,
         seed: null,
       };
+    case "voice_gen":
+      return {
+        mode: "single",
+        language: "zh",
+        text: "",
+        voiceInstruct: "",
+        refAudioPath: "",
+        refText: "",
+        clipDurationSec: 5.17,
+        characters: [],
+        lines: [],
+        speed: 1.0,
+        generateSubtitles: true,
+        speakerPrefixInSubtitles: true,
+        fitToClipSlot: true,
+        seed: null,
+      };
   }
 }
 
@@ -522,6 +551,7 @@ export function getDefaultNodeLabel(type: WorkflowNodeType, lang: "zh-CN" | "en"
     tts_lipsync: "配音口型同步 (Remote)",
     video_matting: "视频抠像 (Remote)",
     minimax_h3_video: "MiniMax-H3 视频 (Remote)",
+    voice_gen: "AI 配音",
   };
   const en: Record<WorkflowNodeType, string> = {
     prompt: "Prompt",
@@ -542,6 +572,7 @@ export function getDefaultNodeLabel(type: WorkflowNodeType, lang: "zh-CN" | "en"
     tts_lipsync: "TTS Lip-Sync (Remote)",
     video_matting: "Video Matting (Remote)",
     minimax_h3_video: "MiniMax-H3 Video (Remote)",
+    voice_gen: "AI Voice",
   };
   return lang === "en" ? en[type] : zh[type];
 }
@@ -569,6 +600,7 @@ export function generateUniqueNodeId(
     tts_lipsync: "lip",
     video_matting: "matte",
     minimax_h3_video: "h3vid",
+    voice_gen: "voice",
   };
   const prefix = prefixMap[type] || "node";
   const used = new Set(existingNodes.map((n) => n.id));
@@ -730,6 +762,7 @@ const LAYOUT_ESTIMATED_HEIGHT: Record<WorkflowNodeType, number> = {
   video_concat: 340,
   motion_script: 350,
   minimax_h3_video: 360,
+  voice_gen: 380,
   motion_transfer: 430,
 };
 

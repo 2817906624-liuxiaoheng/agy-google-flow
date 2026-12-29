@@ -4310,7 +4310,8 @@ export const App: React.FC = () => {
         targetNode?.type === "video_concat" &&
         (kind === "subtitle" || /\.(srt|ass)$/i.test(file.name || ""));
       const isBgmAudioUpload = targetNode?.type === "video_concat" && !isSubtitleUpload;
-      const isLipsyncAudioUpload = targetNode?.type === "tts_lipsync";
+      const isLipsyncAudioUpload =
+        targetNode?.type === "tts_lipsync" || targetNode?.type === "voice_gen";
       const isAudioUpload = isBgmAudioUpload || isLipsyncAudioUpload;
       const uploadLabel = isSubtitleUpload ? "字幕" : isAudioUpload ? "音频" : "图片";
       if (isSubtitleUpload && !/\.(srt|ass)$/i.test(file.name || "")) {
@@ -4396,7 +4397,7 @@ export const App: React.FC = () => {
                   },
                 };
               }
-              if (n.type === "tts_lipsync") {
+              if (n.type === "tts_lipsync" || n.type === "voice_gen") {
                 return {
                   ...n,
                   data: {

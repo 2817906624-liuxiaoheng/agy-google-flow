@@ -2665,6 +2665,21 @@ test("Google Flow Studio Workflow Canvas UI acceptance suite", async (t) => {
     for (const lbl of [upscaleLabelZh, keyframeLabelZh, subtitleLabelZh]) {
       assert.ok(!/[·()（）]/.test(lbl), `Checkbox label must not contain middle dot or parentheses: ${lbl}`);
     }
+    const voiceModeLabelsZh = await frame
+      .locator("#ai-director-modal [data-director-voice-mode]")
+      .allTextContents();
+    assert.deepEqual(
+      voiceModeLabelsZh.map((s) => s.trim()),
+      ["独立配音", "原生音画", "仅配乐"]
+    );
+    for (const lbl of voiceModeLabelsZh) {
+      assert.ok(!/[·()（）]/.test(lbl), `Voice mode label must not contain middle dot or parentheses: ${lbl}`);
+    }
+    assert.equal(
+      await frame.locator('#ai-director-modal [data-director-voice-mode="qwen_tts"]').getAttribute("aria-pressed"),
+      "true",
+      "anime_short must default voiceMode to qwen_tts"
+    );
     assert.equal(await frame.locator("#ai-director-keyframe-first").isChecked(), false);
     assert.equal(await frame.locator("#ai-director-burn-subtitles").isChecked(), false);
     assert.equal(
@@ -2685,11 +2700,20 @@ test("Google Flow Studio Workflow Canvas UI acceptance suite", async (t) => {
       "true",
       "Switching to music_mv must default audio to bgm_only"
     );
+    assert.equal(
+      await frame.locator('#ai-director-modal [data-director-voice-mode="bgm_only"]').getAttribute("aria-pressed"),
+      "true",
+      "Switching to music_mv must default voiceMode to bgm_only"
+    );
 
     await frame.locator('#ai-director-modal [data-director-type="anime_short"]').click();
     assert.equal(await styleInput.inputValue(), initialAnimeStyle);
     assert.equal(
       await frame.locator('#ai-director-modal [data-director-audio="ja"]').getAttribute("aria-pressed"),
+      "true"
+    );
+    assert.equal(
+      await frame.locator('#ai-director-modal [data-director-voice-mode="qwen_tts"]').getAttribute("aria-pressed"),
       "true"
     );
 
@@ -2729,6 +2753,7 @@ test("Google Flow Studio Workflow Canvas UI acceptance suite", async (t) => {
     assert.ok(sentText1.includes("15s"), "Message must include 15s duration");
     assert.ok(sentText1.includes("3×5s"), "Message must include 3×5s single-window split");
     assert.ok(sentText1.includes("ja"), "Message must include audio ja");
+    assert.ok(sentText1.includes("配音方式: 独立配音 (qwen_tts)"), `Message must include Voice Mode ZH line, got: ${sentText1}`);
     assert.ok(sentText1.includes("video_upscale"), "Message must include upscale flag");
     assert.ok(sentText1.includes("关键帧先行: 是 (FL2VA)"), `Message must include Keyframe First ZH flag, got: ${sentText1}`);
     assert.ok(sentText1.includes("烧录字幕: 是 (SRT/ASS)"), `Message must include Burn Subtitles ZH flag, got: ${sentText1}`);
@@ -2790,6 +2815,21 @@ test("Google Flow Studio Workflow Canvas UI acceptance suite", async (t) => {
     for (const lbl of [upscaleLabelEn, keyframeLabelEn, subtitleLabelEn]) {
       assert.ok(!/[·()（）]/.test(lbl), `EN checkbox label must not contain middle dot or parentheses: ${lbl}`);
     }
+    const voiceModeLabelsEn = await frame
+      .locator("#ai-director-modal [data-director-voice-mode]")
+      .allTextContents();
+    assert.deepEqual(
+      voiceModeLabelsEn.map((s) => s.trim()),
+      ["Studio Voice", "Native Audio", "BGM Only"]
+    );
+    for (const lbl of voiceModeLabelsEn) {
+      assert.ok(!/[·()（）]/.test(lbl), `EN voice mode label must not contain middle dot or parentheses: ${lbl}`);
+    }
+    await frame.locator('#ai-director-modal [data-director-voice-mode="h3_native"]').click();
+    assert.equal(
+      await frame.locator('#ai-director-modal [data-director-voice-mode="h3_native"]').getAttribute("aria-pressed"),
+      "true"
+    );
 
     // Select 5s duration in English -> verify Ctrl+Enter submits and formats "single 5s window" + checked v1.4 options
     await frame.locator('#ai-director-modal [data-director-duration="5"]').click();
@@ -2808,6 +2848,10 @@ test("Google Flow Studio Workflow Canvas UI acceptance suite", async (t) => {
     assert.ok(
       sentText5sEn.includes("Target Duration: 5s (single 5s window)"),
       `5s EN format mismatch, got: ${sentText5sEn}`
+    );
+    assert.ok(
+      sentText5sEn.includes("Voice Mode: Native Audio (h3_native)"),
+      `EN message must include Voice Mode: Native Audio (h3_native), got: ${sentText5sEn}`
     );
     assert.ok(
       sentText5sEn.includes("Keyframe First: Yes (FL2VA)"),
@@ -3064,6 +3108,7 @@ test("Google Flow Studio Workflow Canvas UI acceptance suite", async (t) => {
     await frame.locator("#btn-view-workflow").click();
     const catNode = frame.locator('[data-wf-node-id="cat_m"]');
     await catNode.waitFor({ state: "visible" });
+    await frame.locator("#btn-wf-toggle-minimap").click();
 
     // zh-CN checks
     const zhText = (await catNode.innerText()) || "";
@@ -3343,6 +3388,232 @@ test("Google Flow Studio Workflow Canvas UI acceptance suite", async (t) => {
     await frame.locator('[data-preview-preset="preset_minimax_h3_keyframe_drama"]').click();
     await frame.locator("#wf-presets-modal").waitFor({ state: "detached" });
     await frame.locator('[data-wf-node-id="h3_2"]').waitFor({ state: "visible" });
+
+    const inv = await inspectFrameInvariants(contentFrame);
+    assert.equal(inv.overflowX, false);
+    assert.deepEqual(inv.overlaps, []);
+    assert.deepEqual(inv.badStepMatches, []);
+    assert.deepEqual(errors, []);
+    await context.close();
+  });
+
+  // 14. VoiceGenNode (palette add, single/script mode, character/line editing, SRT cue count, seed lock) & 3-track VideoConcatNode mastering
+  await t.test("VoiceGenNode palette/mode/script editing and 3-track VideoConcatNode voice+subtitles mastering (zh-CN & en, 0 middle dots)", async () => {
+    const context = await browser.newContext({ viewport: { width: 1360, height: 900 } });
+    const page = await context.newPage();
+    const errors = await attachErrorListeners(page);
+
+    const voiceConcatWf = {
+      id: "wf_voice_3track",
+      name: "Voice + 3-Track Mastering",
+      description: "",
+      isPreset: false,
+      nodes: [
+        {
+          id: "voice_1",
+          type: "voice_gen",
+          position: { x: 40, y: 60 },
+          data: {
+            label: "AI 配音",
+            config: {
+              mode: "single",
+              language: "zh",
+              text: "雨停了，我们走吧。",
+              voiceInstruct: "温柔清亮少女音",
+              refAudioPath: "",
+              refText: "",
+              clipDurationSec: 5.17,
+              characters: [],
+              lines: [],
+              speed: 1.0,
+              generateSubtitles: true,
+              speakerPrefixInSubtitles: true,
+              fitToClipSlot: true,
+              seed: null,
+            },
+          },
+        },
+        {
+          id: "bgm_v",
+          type: "bgm_gen",
+          position: { x: 420, y: 60 },
+          data: {
+            config: {
+              prompt: "soft anime piano",
+              durationSec: 15,
+              instrumental: true,
+              tags: "",
+              seed: null,
+            },
+          },
+        },
+        {
+          id: "cat_v",
+          type: "video_concat",
+          position: { x: 800, y: 60 },
+          data: {
+            config: {
+              slots: ["clip_1", "clip_2"],
+              transition: "none",
+              transitionDuration: 0.5,
+              bgmPath: "",
+              bgmVolume: 0.35,
+              originalAudioVolume: 0.25,
+              voiceVolume: 1.0,
+              muteOriginalAudio: false,
+              bgmFadeOut: 1.0,
+              loudnessNormalize: true,
+              bgmDucking: true,
+              subtitlePath: "",
+              subtitleText: "",
+            },
+          },
+        },
+      ],
+      edges: [
+        { id: "e_v_aud", source: "voice_1", sourceHandle: "audio", target: "cat_v", targetHandle: "voice" },
+        { id: "e_v_sub", source: "voice_1", sourceHandle: "subtitles", target: "cat_v", targetHandle: "subtitles" },
+        { id: "e_v_bgm", source: "bgm_v", sourceHandle: "audio", target: "cat_v", targetHandle: "bgm" },
+      ],
+      createdAt: "2026-12-29T00:00:00.000Z",
+      updatedAt: "2026-12-29T00:00:00.000Z",
+    };
+
+    const voiceCompletedRun = {
+      id: "wfrun_voice_1",
+      workflowId: voiceConcatWf.id,
+      workflowName: voiceConcatWf.name,
+      projectId: "proj_wf_1",
+      granularity: "full",
+      startNodeId: null,
+      force: false,
+      status: "completed",
+      waitingNodeId: null,
+      error: "",
+      errorCode: null,
+      nodeStates: {
+        voice_1: {
+          status: "completed",
+          cached: false,
+          fingerprint: "fp_voice_1",
+          outputs: {
+            audio: "/tmp/flow-outputs/voice_1.wav",
+            subtitles:
+              "1\n00:00:00,250 --> 00:00:03,100\n林夏：雨停了，我们走吧。\n\n2\n00:00:05,420 --> 00:00:08,200\n陈默：好，伞给你。\n",
+            seed: 424242,
+          },
+        },
+      },
+      createdAt: "2026-12-29T00:01:00.000Z",
+      updatedAt: "2026-12-29T00:01:20.000Z",
+    };
+
+    await page.goto(server.url);
+    await page.exposeFunction("__handleToolCall", async (name, args) => {
+      if (name === "get_state") {
+        return { content: [{ type: "text", text: "ok" }], structuredContent: defaultStatePayload({ jobs: [] }) };
+      }
+      if (name === "flow_list_models") return defaultModelsResponse();
+      if (name === "flow_list_workflows") {
+        return {
+          content: [{ type: "text", text: "ok" }],
+          structuredContent: { ok: true, presets: PRESETS, workflows: [voiceConcatWf] },
+        };
+      }
+      if (name === "list_workflow_runs") {
+        const list = args?.workflowId === voiceConcatWf.id ? [voiceCompletedRun] : [];
+        return { content: [{ type: "text", text: "ok" }], structuredContent: { ok: true, runs: list } };
+      }
+      if (name === "get_media_preview") {
+        return {
+          content: [{ type: "text", text: "ok" }],
+          structuredContent: {
+            path: args.path,
+            mimeType: "audio/wav",
+            previewable: true,
+            dataUrl: "data:audio/wav;base64,UklGRiQAAABXQVZFZm10IBAAAAABAAEAQB8AAEAfAAABAAgAZGF0YQAAAAA=",
+          },
+        };
+      }
+      return { content: [{ type: "text", text: "ok" }], structuredContent: { ok: true } };
+    });
+
+    await page.evaluate(() => window.__mountStudio());
+    const frame = page.frameLocator("#studio-frame");
+    const frameHandle = await page.$("#studio-frame");
+    const contentFrame = await frameHandle.contentFrame();
+
+    await frame.locator("#btn-view-workflow").click();
+    const voiceNode = frame.locator('[data-wf-node-id="voice_1"]');
+    const catNode = frame.locator('[data-wf-node-id="cat_v"]');
+    await voiceNode.waitFor({ state: "visible" });
+    await catNode.waitFor({ state: "visible" });
+    await frame.locator("#btn-wf-toggle-minimap").click();
+
+    // 1. Verify VoiceGenNode outputs (SRT cue count = 2, Lock 424242) & 0 middle dots in zh-CN
+    assert.equal(
+      await voiceNode.locator('[data-wf-voice-srt-count="2"]').count(),
+      1,
+      "VoiceGenNode must render SRT cue count badge for 2 cues"
+    );
+    const lockVoiceSeedBtn = voiceNode.getByRole("button", { name: "锁定 424242" });
+    await lockVoiceSeedBtn.waitFor({ state: "visible" });
+    await lockVoiceSeedBtn.click();
+    assert.equal(await voiceNode.locator('.wf-seed-row input[type="number"]').inputValue(), "424242");
+    await voiceNode.getByRole("button", { name: "清除锁定种子" }).click();
+    assert.equal(await voiceNode.locator('.wf-seed-row input[type="number"]').inputValue(), "");
+
+    // 2. Toggle VoiceGenNode single -> script mode and add character + script line
+    await voiceNode.locator('[data-wf-voice-mode="script"]').click();
+    await voiceNode.locator('[data-wf-voice-field="clipDurationSec"]').waitFor({ state: "visible" });
+    assert.equal(await voiceNode.locator('[data-wf-voice-field="clipDurationSec"]').inputValue(), "5.17");
+    await voiceNode.locator('[data-wf-voice-add-char="true"]').click();
+    await voiceNode.locator('[data-wf-voice-char-row="0"]').waitFor({ state: "visible" });
+    await voiceNode.locator('[data-wf-voice-add-line="true"]').click();
+    await voiceNode.locator('[data-wf-voice-line-row="0"]').waitFor({ state: "visible" });
+    assert.equal(await frame.locator("#workflow-workspace select").count(), 0, "VoiceGenNode must not use native <select>");
+
+    const voiceZhText = (await voiceNode.innerText()) || "";
+    assert.equal(voiceZhText.includes("·"), false, `zh-CN VoiceGenNode must not contain middle dot: ${voiceZhText}`);
+
+    // 3. Add a brand new voice_gen node from the Toolbar Add Node palette
+    await frame.locator("#btn-wf-add-node").click();
+    await frame.locator('#wf-node-palette-menu [data-add-node="voice_gen"]').waitFor({ state: "visible" });
+    const paletteVoiceText = (await frame.locator('#wf-node-palette-menu [data-add-node="voice_gen"]').innerText()).trim();
+    assert.equal(paletteVoiceText, "AI 配音");
+    await frame.locator('#wf-node-palette-menu [data-add-node="voice_gen"]').click();
+    await frame.locator('[data-wf-node-id="voice_2"]').waitFor({ state: "visible" });
+
+    // 4. VideoConcatNode 3-track handles & mastering controls when voice + subtitles are wired
+    assert.equal(await catNode.locator('[data-handleid="voice"]').count(), 1, "VideoConcatNode must render voice handle");
+    assert.equal(await catNode.locator('[data-handleid="subtitles"]').count(), 1, "VideoConcatNode must render subtitles handle");
+    assert.equal(await catNode.locator('[data-wf-concat-field="voiceVolume"]').count(), 1, "Wired voice must show voiceVolume slider");
+    assert.equal(await catNode.locator('[data-wf-concat-field="originalAudioVolume"]').count(), 1, "Unmuted + wired voice must show originalAudioVolume slider");
+    assert.equal(await catNode.locator('[data-wf-concat-wired-subtitles="true"]').count(), 1, "Wired subtitles must display wired status");
+    assert.ok(((await catNode.innerText()) || "").includes("已接入上游字幕"));
+
+    // Checking muteOriginalAudio with wired voice MUST hide originalAudioVolume but KEEP loudnessNormalize & bgmDucking!
+    const muteCb = catNode.locator('[data-wf-concat-field="muteOriginalAudio"]');
+    await muteCb.click();
+    assert.equal(await muteCb.isChecked(), true);
+    assert.equal(await catNode.locator('[data-wf-concat-field="originalAudioVolume"]').count(), 0);
+    assert.equal(await catNode.locator('[data-wf-concat-field="voiceVolume"]').count(), 1);
+    assert.equal(await catNode.locator('[data-wf-concat-field="loudnessNormalize"]').count(), 1, "loudnessNormalize must stay visible when voice is wired even if original audio is muted");
+    assert.equal(await catNode.locator('[data-wf-concat-field="bgmDucking"]').count(), 1, "bgmDucking must stay visible when voice+bgm are wired even if original audio is muted");
+
+    const catZhText = (await catNode.innerText()) || "";
+    assert.equal(catZhText.includes("·"), false, `zh-CN 3-track VideoConcatNode must not contain middle dot: ${catZhText}`);
+
+    // 5. Switch to English & verify labels + 0 middle dots
+    await page.evaluate(() => {
+      window.__pushToolResult({ settings: { language: "en" } });
+    });
+    await catNode.getByText("Wired subtitles").waitFor({ state: "visible" });
+    await catNode.getByText("Voice Volume").waitFor({ state: "visible" });
+    const voiceEnText = (await voiceNode.innerText()) || "";
+    const catEnText = (await catNode.innerText()) || "";
+    assert.equal(voiceEnText.includes("·"), false, `en VoiceGenNode must not contain middle dot: ${voiceEnText}`);
+    assert.equal(catEnText.includes("·"), false, `en 3-track VideoConcatNode must not contain middle dot: ${catEnText}`);
 
     const inv = await inspectFrameInvariants(contentFrame);
     assert.equal(inv.overflowX, false);
