@@ -2303,3 +2303,272 @@ test("pollUploadedAssetCandidate refreshes stale drawer (incl. empty project) at
     assert.equal(res.picked?.matchReason, "upload_rpc");
   }
 });
+
+test("requireUploadMatch accepts fresh opaque-URL upload in empty project when maseQ returns only UUIDs (rpcUrls=0)", () => {
+  const opaqueRef = {
+    index: 0,
+    isActive: false,
+    src: "https://lh3.googleusercontent.com/fx/opaque-dafeiyu-ref=s512",
+    normalizedKey: "https://lh3.googleusercontent.com/fx/opaque-dafeiyu-ref=s512",
+    mediaIds: [],
+  };
+  const identity = {
+    requireUploadMatch: true,
+    uploadedMediaIds: new Set([
+      "aaaaaaaa-1111-4111-8111-aaaaaaaaaaaa",
+      "bbbbbbbb-2222-4222-8222-bbbbbbbbbbbb",
+    ]),
+    uploadedUrlKeys: new Set(),
+  };
+
+  const picked = pickUploadedAssetCandidate([opaqueRef], {
+    ...identity,
+    beforeAssetKeys: new Set(),
+    beforeActiveKeys: new Set(),
+    beforeDrawerCount: 0,
+    hasPreUploadSnapshot: true,
+    uploadSucceeded: true,
+    allowDedupFallback: false,
+  });
+  assert.equal(picked?.index, 0);
+  assert.equal(picked?.matchReason, "new_drawer_item");
+
+  const verified = verifyBoundPromptImages([], [opaqueRef], {
+    ...identity,
+    beforeAssetKeys: new Set(),
+    hasPreUploadSnapshot: true,
+    expectedAssetKey: picked.normalizedKey,
+    expectedIsDedup: false,
+  });
+  assert.equal(verified.ok, true);
+  assert.equal(verified.reason, "matched_picked_asset");
+  assert.equal(verified.boundImg?.normalizedKey, opaqueRef.normalizedKey);
+});
+
+test("requireUploadMatch with opaque-URL fresh ref still rejects historical gallery oldOutput while accepting new ref", () => {
+  const oldOutput = {
+    index: 0,
+    isActive: true,
+    src: "https://flow.google.com/asb/old-gen-output",
+    normalizedKey: "https://flow.google.com/asb/old-gen-output",
+    mediaIds: ["11111111-1111-4111-8111-111111111111"],
+  };
+  const freshOpaqueRef = {
+    index: 0,
+    isActive: false,
+    src: "https://lh3.googleusercontent.com/fx/fresh-opaque-ref=s512",
+    normalizedKey: "https://lh3.googleusercontent.com/fx/fresh-opaque-ref=s512",
+    mediaIds: [],
+  };
+  const identity = {
+    requireUploadMatch: true,
+    uploadedMediaIds: new Set(["22222222-2222-4222-8222-222222222222"]),
+    uploadedUrlKeys: new Set(),
+  };
+  const drawerOptions = {
+    ...identity,
+    beforeAssetKeys: new Set([oldOutput.normalizedKey]),
+    beforeActiveKeys: new Set([oldOutput.normalizedKey]),
+    beforeFirstKey: oldOutput.normalizedKey,
+    beforeDrawerCount: 1,
+    hasPreUploadSnapshot: true,
+    uploadSucceeded: true,
+    allowDedupFallback: true,
+  };
+
+  // Before the new ref arrives, oldOutput alone must be rejected
+  assert.equal(pickUploadedAssetCandidate([oldOutput], drawerOptions), null);
+
+  // Once the fresh opaque ref appears, it is picked as new_drawer_item
+  const picked = pickUploadedAssetCandidate([freshOpaqueRef, { ...oldOutput, index: 1 }], drawerOptions);
+  assert.equal(picked?.index, 0);
+  assert.equal(picked?.matchReason, "new_drawer_item");
+  assert.equal(picked?.normalizedKey, freshOpaqueRef.normalizedKey);
+
+  // Prompt verification rejects oldOutput and accepts freshOpaqueRef
+  assert.deepEqual(
+    verifyBoundPromptImages([], [oldOutput], {
+      ...identity,
+      beforeAssetKeys: new Set([oldOutput.normalizedKey]),
+      hasPreUploadSnapshot: true,
+      expectedAssetKey: oldOutput.normalizedKey,
+    }),
+    { ok: false, reason: "upload_identity_mismatch", boundImg: oldOutput }
+  );
+
+  const verified = verifyBoundPromptImages([], [freshOpaqueRef], {
+    ...identity,
+    beforeAssetKeys: new Set([oldOutput.normalizedKey]),
+    hasPreUploadSnapshot: true,
+    expectedAssetKey: picked.normalizedKey,
+    expectedIsDedup: false,
+  });
+  assert.equal(verified.ok, true);
+  assert.equal(verified.reason, "matched_picked_asset");
+});
+
+test("requireUploadMatch supports opaque-URL dedup re-upload (promoted/newly activated) while rejecting contradictory or pre-active stale outputs", () => {
+  const oldOutput = {
+    index: 0,
+    isActive: true,
+    src: "https://flow.google.com/asb/old-gen",
+    normalizedKey: "https://flow.google.com/asb/old-gen",
+    mediaIds: ["11111111-1111-4111-8111-111111111111"],
+  };
+  const existingOpaqueRef = {
+    index: 1,
+    isActive: false,
+    src: "https://lh3.googleusercontent.com/fx/existing-dafeiyu-ref=s512",
+    normalizedKey: "https://lh3.googleusercontent.com/fx/existing-dafeiyu-ref=s512",
+    mediaIds: [],
+  };
+  const preActiveOpaqueItem = {
+    index: 2,
+    isActive: true,
+    src: "https://lh3.googleusercontent.com/fx/pre-active-opaque=s512",
+    normalizedKey: "https://lh3.googleusercontent.com/fx/pre-active-opaque=s512",
+    mediaIds: [],
+  };
+  const identity = {
+    requireUploadMatch: true,
+    uploadedMediaIds: new Set(["33333333-3333-4333-8333-333333333333"]),
+    uploadedUrlKeys: new Set(),
+  };
+  const beforeAssetKeys = new Set([
+    oldOutput.normalizedKey,
+    existingOpaqueRef.normalizedKey,
+    preActiveOpaqueItem.normalizedKey,
+  ]);
+  const beforeActiveKeys = new Set([oldOutput.normalizedKey, preActiveOpaqueItem.normalizedKey]);
+  const baseDrawerOptions = {
+    ...identity,
+    beforeAssetKeys,
+    beforeActiveKeys,
+    beforeFirstKey: oldOutput.normalizedKey,
+    beforeDrawerCount: 3,
+    hasPreUploadSnapshot: true,
+    uploadSucceeded: true,
+    allowDedupFallback: true,
+  };
+
+  // 1. Dedup promoted to top (index 0) with opaque URL (mediaIds: []) succeeds
+  const promotedPicked = pickUploadedAssetCandidate(
+    [
+      { ...existingOpaqueRef, index: 0 },
+      { ...oldOutput, index: 1 },
+      preActiveOpaqueItem,
+    ],
+    baseDrawerOptions
+  );
+  assert.equal(promotedPicked?.index, 0);
+  assert.equal(promotedPicked?.matchReason, "dedup_promoted_top");
+  assert.equal(
+    verifyBoundPromptImages([], [existingOpaqueRef], {
+      ...identity,
+      beforeAssetKeys,
+      hasPreUploadSnapshot: true,
+      expectedAssetKey: promotedPicked.normalizedKey,
+      expectedIsDedup: true,
+    }).reason,
+    "matched_picked_asset"
+  );
+
+  // 2. Newly activated dedup (was NOT in beforeActiveKeys) with opaque URL succeeds
+  const activatedPicked = pickUploadedAssetCandidate(
+    [
+      oldOutput,
+      { ...existingOpaqueRef, index: 1, isActive: true },
+      preActiveOpaqueItem,
+    ],
+    baseDrawerOptions
+  );
+  assert.equal(activatedPicked?.index, 1);
+  assert.equal(activatedPicked?.matchReason, "newly_activated_dedup");
+  assert.equal(
+    verifyBoundPromptImages([], [existingOpaqueRef], {
+      ...identity,
+      beforeAssetKeys,
+      hasPreUploadSnapshot: true,
+      expectedAssetKey: activatedPicked.normalizedKey,
+      expectedIsDedup: true,
+    }).reason,
+    "matched_picked_asset"
+  );
+
+  // 3. Stale output with contradictory mediaIds promoted to top or newly activated MUST be rejected
+  const staleGalleryItem = {
+    index: 0,
+    isActive: true,
+    src: "https://flow.google.com/asb/other-old-gen",
+    normalizedKey: "https://flow.google.com/asb/other-old-gen",
+    mediaIds: ["99999999-9999-4999-8999-999999999999"],
+  };
+  assert.equal(
+    pickUploadedAssetCandidate(
+      [staleGalleryItem, { ...oldOutput, index: 1 }],
+      {
+        ...baseDrawerOptions,
+        beforeAssetKeys: new Set([oldOutput.normalizedKey, staleGalleryItem.normalizedKey]),
+        beforeActiveKeys: new Set([oldOutput.normalizedKey]),
+        beforeDrawerCount: 2,
+      }
+    ),
+    null
+  );
+
+  // 4. Pre-active opaque item promoted to top MUST still be rejected under requireUploadMatch
+  assert.equal(
+    pickUploadedAssetCandidate(
+      [
+        { ...preActiveOpaqueItem, index: 0 },
+        { ...oldOutput, index: 1 },
+        { ...existingOpaqueRef, index: 2 },
+      ],
+      baseDrawerOptions
+    ),
+    null
+  );
+
+  // 5. Unchanged drawer (no newly activated, no promotion) MUST NOT trigger Priority 6 fallback
+  assert.equal(
+    pickUploadedAssetCandidate([oldOutput, existingOpaqueRef, preActiveOpaqueItem], baseDrawerOptions),
+    null
+  );
+});
+
+test("requireUploadMatch still rejects fresh non-matching URL when uploadedUrlKeys is non-empty", () => {
+  const nonMatchingFresh = {
+    index: 0,
+    isActive: false,
+    src: "https://lh3.googleusercontent.com/fx/wrong-fresh-image=s512",
+    normalizedKey: "https://lh3.googleusercontent.com/fx/wrong-fresh-image=s512",
+    mediaIds: [],
+  };
+  const identity = {
+    requireUploadMatch: true,
+    uploadedMediaIds: new Set(["44444444-4444-4444-8444-444444444444"]),
+    uploadedUrlKeys: new Set(["https://flow.google.com/asb/confirmed-upload-url"]),
+  };
+
+  assert.equal(
+    pickUploadedAssetCandidate([nonMatchingFresh], {
+      ...identity,
+      beforeAssetKeys: new Set(),
+      beforeDrawerCount: 0,
+      hasPreUploadSnapshot: true,
+      uploadSucceeded: true,
+      allowDedupFallback: true,
+    }),
+    null
+  );
+
+  const verified = verifyBoundPromptImages([], [nonMatchingFresh], {
+    ...identity,
+    beforeAssetKeys: new Set(),
+    hasPreUploadSnapshot: true,
+    expectedAssetKey: nonMatchingFresh.normalizedKey,
+    expectedIsDedup: false,
+  });
+  assert.equal(verified.ok, false);
+  assert.equal(verified.reason, "upload_identity_mismatch");
+});

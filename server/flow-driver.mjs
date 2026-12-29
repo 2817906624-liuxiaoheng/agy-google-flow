@@ -665,6 +665,20 @@ async function readCreditQuoteFromOverlay(page) {
   return { quote, warningVisible };
 }
 
+function hasContradictoryUploadIdentity(item, idSet, urlSet) {
+  if (urlSet.size > 0) {
+    const key = String(item?.normalizedKey || item?.src || "").trim();
+    if (!key || !urlSet.has(key)) return true;
+  }
+  const itemIds = Array.isArray(item?.mediaIds)
+    ? item.mediaIds.map((id) => String(id || "").trim().toLowerCase()).filter(Boolean)
+    : [];
+  if (itemIds.length > 0 && !itemIds.some((id) => idSet.has(id))) {
+    return true;
+  }
+  return false;
+}
+
 export function pickUploadedAssetCandidate(
   assets = [],
   {
@@ -707,7 +721,7 @@ export function pickUploadedAssetCandidate(
   const urlSet = uploadedUrlKeys instanceof Set ? uploadedUrlKeys : new Set(uploadedUrlKeys || []);
   if (idSet.size > 0 || urlSet.size > 0) {
     const byRpc = assets.find((item) => {
-      const itemKey = String(item?.normalizedKey || "").trim();
+      const itemKey = itemKeyOf(item);
       if (itemKey && urlSet.has(itemKey)) return true;
       const itemIds = Array.isArray(item?.mediaIds) ? item.mediaIds : [];
       return itemIds.some((id) => idSet.has(String(id || "").trim().toLowerCase()));
@@ -717,14 +731,18 @@ export function pickUploadedAssetCandidate(
     }
   }
 
-  if (requireUploadMatch) return null;
+  // When requireUploadMatch is active and the upload RPC only returned UUIDs (no URLs), an
+  // uploaded drawer thumbnail may have an opaque CDN URL with mediaIds === [] (not rendered in
+  // gallery tiles). Allow verified fresh/dedup fallbacks ONLY for non-contradictory opaque items.
+  const allowsIdentityFallback = (item) =>
+    !requireUploadMatch || !hasContradictoryUploadIdentity(item, idSet, urlSet);
 
   // Priority 2: Newly appeared asset item not present in the pre-upload drawer snapshot.
   // NOTE: In a brand-new empty project, beforeSet.size === 0 is a valid snapshot when hasPreUploadSnapshot is true!
   if (hasPreUploadSnapshot || beforeSet.size > 0) {
     const freshItems = assets.filter((item) => {
       const key = itemKeyOf(item);
-      return Boolean(key) && !beforeSet.has(key);
+      return Boolean(key) && !beforeSet.has(key) && allowsIdentityFallback(item);
     });
     if (freshItems.length > 0) {
       const freshActive = freshItems.find((item) => Boolean(item?.isActive)) || freshItems[0];
@@ -732,12 +750,15 @@ export function pickUploadedAssetCandidate(
     }
   }
 
-  // Priority 3: Active highlight ONLY when it has a loaded src/key and is NOT a historical pre-upload residual item
-  const active = assets.find(
-    (item) => Boolean(item?.isActive) && Boolean(itemKeyOf(item)) && !isHistorical(item)
-  );
-  if (active) {
-    return { ...active, matchReason: "active_class" };
+  // Priority 3: Active highlight ONLY when it has a loaded src/key and is NOT a historical pre-upload residual item.
+  // Strictly disabled under requireUploadMatch because without a pre-upload snapshot an active highlight may be stale.
+  if (!requireUploadMatch) {
+    const active = assets.find(
+      (item) => Boolean(item?.isActive) && Boolean(itemKeyOf(item)) && !isHistorical(item)
+    );
+    if (active) {
+      return { ...active, matchReason: "active_class" };
+    }
   }
 
   // Priority 4: Same-project deduplicated re-upload that Flow newly highlighted after upload
@@ -747,7 +768,12 @@ export function pickUploadedAssetCandidate(
     const newlyActivated = assets.find((item) => {
       if (!item?.isActive) return false;
       const key = itemKeyOf(item);
-      return Boolean(key) && beforeSet.has(key) && !beforeActiveSet.has(key);
+      return (
+        Boolean(key) &&
+        beforeSet.has(key) &&
+        !beforeActiveSet.has(key) &&
+        allowsIdentityFallback(item)
+      );
     });
     if (newlyActivated) {
       return { ...newlyActivated, matchReason: "newly_activated_dedup" };
@@ -756,14 +782,24 @@ export function pickUploadedAssetCandidate(
     // Priority 5: Server-deduplicated re-upload promoted to index 0 (top of drawer)
     const prevFirst = String(beforeFirstKey || "").trim();
     const curFirst = itemKeyOf(assets[0]);
-    if (assets.length > 1 && prevFirst && curFirst && curFirst !== prevFirst && beforeSet.has(curFirst)) {
+    if (
+      assets.length > 1 &&
+      prevFirst &&
+      curFirst &&
+      curFirst !== prevFirst &&
+      beforeSet.has(curFirst) &&
+      (!requireUploadMatch || !beforeActiveSet.has(curFirst)) &&
+      allowsIdentityFallback(assets[0])
+    ) {
       return { ...assets[0], matchReason: "dedup_promoted_top" };
     }
   }
 
   // Priority 6: Post-wait deduplicated re-upload fallback ONLY when upload succeeded, no new
   // placeholder card is still loading, and the drawer count stayed identical to pre-upload.
+  // Strictly disabled under requireUploadMatch to avoid picking an unverified historical item.
   if (
+    !requireUploadMatch &&
     !hasPendingPlaceholder &&
     allowDedupFallback &&
     uploadSucceeded &&
@@ -792,6 +828,8 @@ export function verifyBoundPromptImages(
     uploadedMediaIds = null,
     uploadedUrlKeys = null,
     expectedAssetKey = "",
+    expectedIsDedup = false,
+    hasPreUploadSnapshot = false,
     requireUploadMatch = false,
   } = {}
 ) {
@@ -823,11 +861,37 @@ export function verifyBoundPromptImages(
     }
   }
 
+  const expectedKey = String(expectedAssetKey || "").trim();
+
   if (requireUploadMatch) {
+    const nonContradictoryImgs = addedImgs.filter(
+      (img) => !hasContradictoryUploadIdentity(img, idSet, urlSet)
+    );
+    if (expectedKey) {
+      const matchedExpected = nonContradictoryImgs.find((img) => {
+        const key = String(img?.normalizedKey || img?.src || "").trim();
+        return (
+          Boolean(key) &&
+          key === expectedKey &&
+          (!beforeDrawerSet.has(key) || Boolean(expectedIsDedup))
+        );
+      });
+      if (matchedExpected) {
+        return { ok: true, reason: "matched_picked_asset", boundImg: matchedExpected };
+      }
+    }
+    if (hasPreUploadSnapshot || beforeDrawerSet.size > 0) {
+      const nonHistorical = nonContradictoryImgs.find((img) => {
+        const key = String(img?.normalizedKey || img?.src || "").trim();
+        return Boolean(key) && !beforeDrawerSet.has(key);
+      });
+      if (nonHistorical) {
+        return { ok: true, reason: "non_historical_image", boundImg: nonHistorical };
+      }
+    }
     return { ok: false, reason: "upload_identity_mismatch", boundImg: addedImgs[0] };
   }
 
-  const expectedKey = String(expectedAssetKey || "").trim();
   if (expectedKey) {
     const matchedExpected = addedImgs.find((img) => {
       const key = String(img?.normalizedKey || img?.src || "").trim();
@@ -2116,8 +2180,13 @@ async function uploadSingleFileViaTrigger(
         finalCheck = null;
         break;
       }
+      const expectedIsDedup =
+        picked?.matchReason === "newly_activated_dedup" ||
+        picked?.matchReason === "dedup_promoted_top";
       finalCheck = verifyBoundPromptImages(beforePromptImgKeys, afterPromptImgs, {
         beforeAssetKeys,
+        hasPreUploadSnapshot,
+        expectedIsDedup,
         ...uploadIdentity,
         expectedAssetKey: picked?.normalizedKey || picked?.src || "",
       });
