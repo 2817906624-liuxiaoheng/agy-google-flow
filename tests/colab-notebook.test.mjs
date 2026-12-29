@@ -810,7 +810,7 @@ for gpu, fam, cuda, w6a8, exp_q, exp_dit, exp_cn in matrix_cases:
     assert w["loras"]["characterSwap"]["filename"] == "h3_character_swap_v1.5.safetensors"
     assert w["loras"]["ref2vaTurbo4Step"]["filename"] == "minimax_h3_ref2v_turbo_4step_v0.1_comfyui_bf16.safetensors"
     assert w["loras"]["fl2vaTurbo4Step"]["filename"] == "minimax_h3_fl2v_turbo_4step_v1.0_768p_comfyui_bf16.safetensors"
-    assert w["loras"]["fl2vaTurbo8Step"]["filename"] == "minimax_h3_fl2v_turbo_8step_v1.0_768p_comfyui_bf16.safetensors"
+    assert w["loras"]["fl2vaTurbo8Step"]["filename"] == "minimax_h3_fl2v_turbo_8step_v1.0_comfyui_bf16.safetensors"
 
 # 3. align_minimax_h3_frames (5 + 17*k)
 align_f = ns["align_minimax_h3_frames"]
@@ -1033,12 +1033,12 @@ wf_fl8 = build_fl2v(
     dit_filename="minimax_h3_fl2va_pruned_int8_convrot.safetensors",
     first_frame_filename="first.png",
     steps=8,
-    turbo_lora="minimax_h3_fl2v_turbo_8step_v1.0_768p_comfyui_bf16.safetensors",
+    turbo_lora="minimax_h3_fl2v_turbo_8step_v1.0_comfyui_bf16.safetensors",
     latent_upscale=True,
 )
 assert wf_fl8["25"]["class_type"] == "MiniMaxH3ImageToVideo"
 assert "first_frame" in wf_fl8["25"]["inputs"] and "last_frame" not in wf_fl8["25"]["inputs"]
-assert wf_fl8["6"]["inputs"]["lora_name"] == "minimax_h3_fl2v_turbo_8step_v1.0_768p_comfyui_bf16.safetensors"
+assert wf_fl8["6"]["inputs"]["lora_name"] == "minimax_h3_fl2v_turbo_8step_v1.0_comfyui_bf16.safetensors"
 assert wf_fl8["32"]["inputs"]["steps"] == 8
 assert wf_fl8["40"]["inputs"]["samples"] == ["39", 0]
 assert wf_fl8["41"]["inputs"]["samples"] == ["34", 0]
