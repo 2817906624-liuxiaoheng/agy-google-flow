@@ -62,7 +62,7 @@ description: >-
 
 ### 音频路线选型（默认推荐音画解耦独立配音）
 - **路线 1 — `qwen_tts` 独立配音（对白短剧默认推荐，告别 4 步电音与字幕漂移）**：
-  - 使用 1 个 **Qwen3-TTS 1.7B `voice_gen` 节点（`mode: "script"` 多角色剧本模式）**统一合成全剧中文/多语种对白：通过 `characters` 卡片为每个角色配置中文声线描述（**`VoiceDesign` 零素材捏声 → `Base` 自动克隆锁全剧同角色 100% 一致音色**），在 `lines` 中按 MiniMax-H3 单窗实际时长 **`clipDurationSec: 5.17`**（`clipIndex: 1..N`、`offsetSec: 0.25`、`fitToClipSlot: true`、`generateSubtitles: true`）排布逐镜台词。
+  - 使用 1 个 **Qwen3-TTS 1.7B `voice_gen` 节点（`mode: "script"` 多角色剧本模式）**统一合成全剧中文/多语种对白：中文短剧优先使用 **`Qwen3-TTS-12Hz-1.7B-CustomVoice` 内置声优**（如 `Serena` + `Vivian`，其他角色可选 `Uncle_Fu` / `Dylan` / `Eric` / `Ryan` / `Aiden` / `Ono_Anna` / `Sohee`）配合**逐句强情绪 `line.instruct` 指令**，避免全剧单一平淡朗读腔；需要定制全新声线或克隆外部音色时，再分别切换为 `VoiceDesign`（`voiceSource: "design"`）或 `Base` 克隆（`refAudioPath` / `voiceSource: "clone"`）。在 `lines` 中按 MiniMax-H3 单窗实际时长 **`clipDurationSec: 5.17`**（`clipIndex: 1..N`、`offsetSec: 0.25`、`fitToClipSlot: true`、`generateSubtitles: true`）排布逐镜台词。
   - 连线：`voice_gen.audio → video_concat.voice`、`voice_gen.subtitles → video_concat.subtitles`、`bgm_gen.audio → video_concat.bgm`；`video_concat` 默认 **`muteOriginalAudio: true`、`loudnessNormalize: true`、`bgmDucking: true`**（若需保留少量 H3 环境底噪，可关静音并设 `originalAudioVolume: 0.15–0.3`、`voiceVolume: 1.0`）。
   - **关键约束**：启用 `voice_gen` 独立配音时，MiniMax-H3 画面提示词只聚焦表演、眼神、肢体与自然说话口型开合，**严禁在画面提示词中写入中文台词文本、`<d>` 标签或画面字幕**（彻底根除 H3 画面乱蹦乱码中文字幕的问题）；同时**严禁对 2D 动漫硬套真人 LatentSync（`tts_lipsync`）**，避免毁坏二维线条与脸型。
   - Colab Cell 1 同步勾选 **`ENABLE_VOICE_GEN = True`**。
@@ -84,7 +84,7 @@ description: >-
    - `5s` = `1 × 5s`（仅当无外挂配音、无外挂 BGM、未静音原声、未开启 `loudnessNormalize` 且无字幕时直连输出/超分并省略 `video_concat`），`10s` = `2 × 5s`，`15s` = `3 × 5s`，`20s` = `4 × 5s`（单个 `video_concat` 节点最多支持 10 槽，常规短片建议 2–6 段）。
    - 每段 5s 聚焦 1 个核心戏剧动作或 1–2 个紧密衔接的小节拍，保证情绪起承转合清晰。
 4. **角色、场景与台词节奏**：
-   - **角色锚点**：为每位出场角色设定高辨识度的外观特征（轮廓、发色/发型、标志性服装或配饰），便于跨角度锁脸与锁装；走 `qwen_tts` 时同步规划每个角色的中文声线卡（性别、年龄段、音色质感与语速情绪）。
+   - **角色锚点**：为每位出场角色设定高辨识度的外观特征（轮廓、发色/发型、标志性服装或配饰），便于跨角度锁脸与锁装；走 `qwen_tts` 时同步规划每个角色的声线方案（中文短剧优先绑定 `CustomVoice` 内置声优，如 `Serena` / `Vivian` / `Uncle_Fu` / `Dylan` / `Eric` / `Ryan` / `Aiden` / `Ono_Anna` / `Sohee`，搭配逐句强情绪 `line.instruct`；需定制新声线或克隆外部音频时再选 `VoiceDesign` `voiceSource: "design"` 或 `Base` `voiceSource: "clone"`）。
    - **场景光影反差**：为不同场次或情绪转折规划明显的光照/色温区分（如冷蓝雨夜外景 vs 暖琥珀室内特写），提升剪辑节奏感。
    - **台词节奏**：每段 5s（实际 `5.17s` 槽位）内的对白控制在舒适语速范围（中文约 8–18 字，英文约 8–14 词），并为说话人分配固定编号（`S1`、`S2`），贯穿全片不混用；走 `qwen_tts` 时由 `voice_gen` 自动生成精确对齐的 SRT 字幕，走 `h3_native` 且开启 `烧录字幕: 是` 时同步规划每段字幕时间轴。
 5. **卡点 1（脚本、配音与轨道确认）**：向用户呈现简洁的「选定画面轨道（轨道 A `FL2VA` / 轨道 B `Ref2VA`）+ 配音方式（`qwen_tts` / `h3_native` / `bgm_only`）+ 风格锚点 + 角色（含声线卡）/场景清单 + 逐段 5s 镜表（景别/机位角度/运镜/动作/台词）」，获准后再进入 Stage 2。
@@ -128,7 +128,7 @@ description: >-
   - `resolution: "480p"`、`stepsMode: "turbo_4"`、`latentUpscale: false`（Stage A 粗剪经济甜点；Stage B 锁种精渲再按轨道升级）
   - `seed: null`（Colab Worker 自动生成真随机整数种子并回传到 `nodeState.outputs.seed`，用于 Stage 5 锁种精渲）
 - **独立配音节点（`voice_gen`，路线 1 `qwen_tts` 默认）**：
-  - 使用 1 个 `voice_gen` 节点（`mode: "script"`, `language: "zh"` 等, `clipDurationSec: 5.17`, `fitToClipSlot: true`, `generateSubtitles: true`, `speakerPrefixInSubtitles: true`）配置 `characters`（角色 ID、名称与声线 `instruct`）与逐镜 `lines`（`clipIndex: 1..N`, `offsetSec: 0.25`, `character`, `text`, `instruct`）。
+  - 使用 1 个 `voice_gen` 节点（`mode: "script"`, `language: "zh"` 等, `clipDurationSec: 5.17`, `fitToClipSlot: true`, `generateSubtitles: true`, `speakerPrefixInSubtitles: true`）配置 `characters`（优先设置 `speaker` 如 `"Serena"` / `"Vivian"` 并设 `voiceSource: "preset"`；需定制全新声线时留空 `speaker` 改用 `voiceSource: "design"` + `instruct`；需克隆外部音色时提供 `refAudioPath` / `voiceSource: "clone"`）与逐镜 `lines`（`clipIndex: 1..N`, `offsetSec: 0.25`, `character`, `text`, 强情绪 `instruct`）。
   - 输出连线：`voice_gen.audio → video_concat.voice`；若开启字幕烧录，直连 `voice_gen.subtitles → video_concat.subtitles`。
 - **后期三轨母带拼接节点（`video_concat`）与 `5s`（`N = 1`）直连例外**：
   - **多段拼接（`N >= 2`）**：使用 `video_concat`，配置 `slots: ["clip_1", "clip_2", ..., "clip_N"]`，按序接入各 `h3_clip_i.video`；**含对白剪辑必须设 `transition: "none"`**，硬切保留每段首尾音节完整，避免 `fade`/`fadeblack` 叠化吞掉句首/句尾台词。
@@ -261,7 +261,7 @@ non_diegetic_music:
 | 单窗音画视频 | `minimax_h3_video` | `{ mode: "r2v" \| "i2v" \| "flf2v", durationSec: 5, resolution: "480p", stepsMode: "turbo_4", latentUpscale: false, seed: null }`（同条工作流严禁混用 `FL2VA` 与 `Ref2VA`；`r2v` 推荐将 `h3_clip_1.audio` → `h3_clip_2.refAudio` 锁跨段音色；`seed: null` 真随机并回传 `outputs.seed` 供锁种精渲） |
 | 末帧连续接力 | `frame_extract` | `{ mode: "last" }` → `FL2VA` 连下段 `startFrame`（参考 `preset_minimax_h3_keyframe_drama`）或 `Ref2VA` 追加至 `refImages` |
 | 动作复刻 | `motion_transfer` | `{ engine: "minimax_h3", resolution: "480p", stepsMode: "turbo", autoSplit: true, maxSegmentSec: 5, segmentOverlapSec: 0, preserveAudio: true }` |
-| 独立配音与字幕 | `voice_gen` | `{ mode: "single" \| "script", language: "zh", clipDurationSec: 5.17, characters: [{ id, name, instruct }], lines: [{ clipIndex, offsetSec, character, text, instruct }], speed: 1.0, generateSubtitles: true, fitToClipSlot: true, seed: null }` → `audio` 连 `video_concat.voice`，`subtitles` 连 `video_concat.subtitles`（Qwen3-TTS 1.7B，Cell 1 开启 `ENABLE_VOICE_GEN = True`） |
+| 独立配音与字幕 | `voice_gen` | `{ mode: "single" \| "script", language: "zh", clipDurationSec: 5.17, characters: [{ id, name, speaker, voiceSource, instruct }], lines: [{ clipIndex, offsetSec, character, text, instruct }], speed: 1.0, generateSubtitles: true, fitToClipSlot: true, seed: null }` → `audio` 连 `video_concat.voice`，`subtitles` 连 `video_concat.subtitles`（优先 `CustomVoice` 内置声优 + 逐句强情绪 `line.instruct`；需捏声/克隆时切换 `design`/`clone`；Cell 1 开启 `ENABLE_VOICE_GEN = True`） |
 | 双引擎配乐 | `bgm_gen` | `{ engine: "acestep_15" \| "diffrhythm_2", durationSec, instrumental, bpm, vocalLanguage, prompt, lyrics }` → `audio` |
 | 三轨母带与字幕 | `video_concat` | `{ slots: ["clip_1", ..., "clip_N"], transition: "none" (对白) \| "fade" (MV), originalAudioVolume, voiceVolume, bgmVolume, muteOriginalAudio, bgmFadeOut, loudnessNormalize: true (多段推荐), bgmDucking: true (有BGM+对白推荐), subtitlePath, subtitleText }` + `voice` / `bgm` / `subtitles` 端口（注：仅当 `N = 1` 且无外挂配音/BGM、`!muteOriginalAudio`、`!loudnessNormalize` 且无字幕时省略本节点，单段视频直连 `video_upscale` 或 `output`，避免 `INVALID_ARGUMENT`） |
 | 成片超分补帧 | `video_upscale` | `{ scale: 2, modelPreset: "anime" \| "general", targetFps: "keep" \| "24", interpolator: "rife" }` |

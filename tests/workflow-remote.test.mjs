@@ -25,6 +25,8 @@ import {
   FlowWorkflowRunner,
   alignMinimaxH3FrameCount,
   getRequiredCapabilityForNode,
+  normalizeQwen3TtsSpeaker,
+  resolveVoiceGenSource,
 } from "../server/workflow-runner.mjs";
 import {
   BgmGenConfigSchema,
@@ -33,7 +35,9 @@ import {
   NODE_TYPES,
   PORT_COLORS,
   PORT_TYPES,
+  QWEN3_TTS_SPEAKERS,
   REMOTE_DEFERRED_NODE_TYPES,
+  VOICE_GEN_SOURCES,
   VoiceGenCharacterSchema,
   VoiceGenConfigSchema,
   VoiceGenLineSchema,
@@ -4133,4 +4137,425 @@ test("voice_gen schema, ports, export sanitization, deferral, waiting_worker, an
   assert.equal(emptySubConcatCalls.length, 1);
   assert.equal(emptySubConcatCalls[0].subtitleText, "");
   assert.equal(emptySubConcatCalls[0].subtitlePath, "");
+});
+
+test("minimax_h3_video i2v blocks silent T2V fallback when wired startFrame outputs empty path", async (t) => {
+  const submitted = [];
+  const { dir, store, workflowStore, remoteClientFactory } = (() => {
+    const tmpDir = makeTempDir("gf-h3-empty-start-");
+    t.after(() => fs.rmSync(tmpDir, { recursive: true, force: true }));
+    const s = new FlowStore(tmpDir);
+    const wfs = new FlowWorkflowStore(tmpDir);
+    const factory = () => ({
+      healthCheck: async () => ({
+        ok: true,
+        gpuName: "NVIDIA L4",
+        vramTotalGb: 24,
+        vramFreeGb: 20,
+        systemRamGb: 53,
+        capabilities: ["minimax_h3"],
+        minimaxH3HardwareOk: true,
+      }),
+      submitJob: async (args) => {
+        submitted.push(args);
+        return { jobId: `rj_${submitted.length}`, status: "queued" };
+      },
+      pollJobUntilDone: async (jobId) => ({
+        jobId,
+        status: "completed",
+        progress: 100,
+        outputMeta: { filename: "out.mp4", mimeType: "video/mp4" },
+      }),
+      downloadArtifact: async (_jobId, destPath) => {
+        fs.mkdirSync(path.dirname(destPath), { recursive: true });
+        fs.writeFileSync(destPath, Buffer.from("mp4"));
+        return { path: destPath, bytes: 3, sha256: "ok", mimeType: "video/mp4" };
+      },
+      cancelJob: async () => ({ ok: true }),
+      shutdown: async () => ({ ok: true }),
+    });
+    return { dir: tmpDir, store: s, workflowStore: wfs, remoteClientFactory: factory };
+  })();
+
+  const jobRunner = new FlowJobRunner({
+    store,
+    executor: async () => ({ outputPaths: [], mediaIds: [], creditsCost: 0 }),
+  });
+  t.after(() => jobRunner.shutdown());
+  const runner = new FlowWorkflowRunner({
+    store,
+    workflowStore,
+    jobRunner,
+    remoteWorkerClientFactory: remoteClientFactory,
+  });
+
+  const wf = workflowStore.saveWorkflow({
+    name: "H3 I2V Wired Empty StartFrame",
+    nodes: [
+      { id: "img", type: "image_gen", position: { x: 0, y: 0 }, data: { config: { prompt: "empty" } } },
+      { id: "h3", type: "minimax_h3_video", position: { x: 240, y: 0 }, data: { config: { mode: "i2v", prompt: "walk forward" } } },
+    ],
+    edges: [{ id: "e1", source: "img", sourceHandle: "first", target: "h3", targetHandle: "startFrame" }],
+  });
+  const res = await runner.waitForRun(runner.startRun({ workflowId: wf.id }).run.id, 5000);
+  assert.equal(res.run.status, "failed");
+  assert.equal(res.run.errorCode, "INVALID_ARGUMENT");
+  assert.match(res.run.error, /startFrame|首帧/);
+  assert.equal(submitted.length, 0);
+
+  // Also verify startFrame edge explicitly resolving to empty string "" (not just null / empty array)
+  await assert.rejects(
+    () =>
+      runner._resolveNodeInputsAndExecute(
+        {
+          id: "h3_empty_str",
+          type: "minimax_h3_video",
+          data: { config: { mode: "i2v", prompt: "walk forward" } },
+        },
+        {
+          edges: [
+            { id: "e1", source: "up", sourceHandle: "first", target: "h3_empty_str", targetHandle: "startFrame" },
+          ],
+        },
+        { nodeMap: new Map(), portSpecMap: new Map() },
+        new Map([["up", { first: "" }]]),
+        { id: "run_empty_str", projectId: "p1", nodeStates: {} },
+        new AbortController().signal,
+        {}
+      ),
+    (err) => err instanceof FlowStoreError && err.code === "INVALID_ARGUMENT" && /startFrame|首帧/.test(err.message)
+  );
+  assert.equal(submitted.length, 0);
+  assert.ok(dir);
+});
+
+test("voice_gen CustomVoice speaker/voiceSource schema, helpers, cache fingerprint, validation, and param passthrough", async (t) => {
+  // 1. Constants & Schema defaults / backward compatibility
+  assert.deepEqual([...QWEN3_TTS_SPEAKERS], [
+    "Serena", "Vivian", "Uncle_Fu", "Dylan", "Eric", "Ryan", "Aiden", "Ono_Anna", "Sohee",
+  ]);
+  assert.deepEqual([...VOICE_GEN_SOURCES], ["auto", "preset", "design", "clone"]);
+
+  const singleDef = VoiceGenConfigSchema.parse({});
+  assert.equal(singleDef.speaker, "");
+  assert.equal(singleDef.voiceSource, "auto");
+  const chDef = VoiceGenCharacterSchema.parse({ id: "c1" });
+  assert.equal(chDef.speaker, "");
+  assert.equal(chDef.voiceSource, "auto");
+
+  // Export preserves speaker and voiceSource
+  const exported = projectSanitizedWorkflowForExport({
+    id: "wf_cv_exp",
+    name: "CV Export",
+    description: "",
+    isPreset: false,
+    createdAt: "2026-12-29T00:00:00.000Z",
+    updatedAt: "2026-12-29T00:00:00.000Z",
+    nodes: [
+      {
+        id: "vg",
+        type: "voice_gen",
+        position: { x: 0, y: 0 },
+        data: {
+          config: {
+            mode: "script",
+            speaker: "Serena",
+            voiceSource: "preset",
+            characters: [
+              { id: "c1", name: "小雪", speaker: "Vivian", voiceSource: "preset", refAudioPath: "C:\\tmp\\old.wav" },
+            ],
+            lines: [{ clipIndex: 1, character: "c1", text: "你好", instruct: "开心地笑" }],
+          },
+        },
+      },
+    ],
+    edges: [],
+  });
+  const expCfg = exported.workflow.nodes[0].data.config;
+  assert.equal(expCfg.speaker, "Serena");
+  assert.equal(expCfg.voiceSource, "preset");
+  assert.equal(expCfg.characters[0].speaker, "Vivian");
+  assert.equal(expCfg.characters[0].voiceSource, "preset");
+  assert.equal(expCfg.characters[0].refAudioPath, "");
+
+  // 2. Helpers: normalizeQwen3TtsSpeaker & resolveVoiceGenSource
+  assert.equal(normalizeQwen3TtsSpeaker(""), "");
+  assert.equal(normalizeQwen3TtsSpeaker("  serena  "), "Serena");
+  assert.equal(normalizeQwen3TtsSpeaker("uncle_fu"), "Uncle_Fu");
+  assert.throws(
+    () => normalizeQwen3TtsSpeaker("UnknownVoice"),
+    (err) => err instanceof FlowStoreError && err.code === "INVALID_ARGUMENT"
+  );
+  assert.equal(resolveVoiceGenSource("auto", { hasRefAudio: true, speaker: "Serena" }), "clone");
+  assert.equal(resolveVoiceGenSource("auto", { hasRefAudio: false, speaker: "Serena" }), "preset");
+  assert.equal(resolveVoiceGenSource("auto", { hasRefAudio: false, speaker: "" }), "design");
+  assert.equal(resolveVoiceGenSource("preset", { hasRefAudio: false, speaker: "Vivian" }), "preset");
+  assert.equal(resolveVoiceGenSource("design", { hasRefAudio: true, speaker: "Vivian" }), "design");
+  assert.equal(resolveVoiceGenSource("clone", { hasRefAudio: true, speaker: "Vivian" }), "clone");
+  assert.throws(
+    () => resolveVoiceGenSource("preset", { hasRefAudio: false, speaker: "" }),
+    (err) => err instanceof FlowStoreError && err.code === "INVALID_ARGUMENT"
+  );
+  assert.throws(
+    () => resolveVoiceGenSource("clone", { hasRefAudio: false, speaker: "Serena" }),
+    (err) => err instanceof FlowStoreError && err.code === "INVALID_ARGUMENT"
+  );
+
+  // 3. Cache fingerprint compatibility & invalidation + param passthrough
+  const submitted = [];
+  const { dir, workflowStore, runner } = setupRunnerEnv(t, {
+    remoteWorkerClientFactory: () => ({
+      healthCheck: async () => ({
+        ok: true,
+        gpuName: "NVIDIA L4",
+        vramTotalGb: 24,
+        vramFreeGb: 20,
+        capabilities: ["voice_gen"],
+      }),
+      submitJob: async ({ taskType, params, files }) => {
+        const jobId = `rj_cv_${submitted.length + 1}`;
+        submitted.push({ jobId, taskType, params, files });
+        return { jobId, status: "queued" };
+      },
+      pollJobUntilDone: async (jobId) => ({
+        jobId,
+        status: "completed",
+        progress: 100,
+        outputMeta: { filename: "cv.wav", mimeType: "audio/wav", subtitles: "" },
+      }),
+      downloadArtifact: async (_jobId, destPath) => {
+        fs.mkdirSync(path.dirname(destPath), { recursive: true });
+        fs.writeFileSync(destPath, Buffer.from("wav-cv"));
+        return { path: destPath, bytes: 6, sha256: "ok", mimeType: "audio/wav" };
+      },
+      cancelJob: async () => ({ ok: true }),
+      shutdown: async () => ({ ok: true }),
+    }),
+  });
+
+  // Legacy fingerprint parity: omitting speaker/voiceSource == speaker:"" + voiceSource:"auto"
+  const fpNodeLegacy = { id: "vg", type: "voice_gen", data: { config: { mode: "single", text: "你好", language: "zh", speed: 1, generateSubtitles: true, seed: 1, voiceInstruct: "", refText: "" } } };
+  const fpNodeDefaults = { id: "vg", type: "voice_gen", data: { config: { ...fpNodeLegacy.data.config, speaker: "", voiceSource: "auto" } } };
+  const fpNodeSpeaker = { id: "vg", type: "voice_gen", data: { config: { ...fpNodeLegacy.data.config, speaker: "Serena", voiceSource: "preset" } } };
+  const fpLegacy = runner._computeNodeFingerprint(fpNodeLegacy, { edges: [] }, new Map(), new Map());
+  const fpDefaults = runner._computeNodeFingerprint(fpNodeDefaults, { edges: [] }, new Map(), new Map());
+  const fpSpeaker = runner._computeNodeFingerprint(fpNodeSpeaker, { edges: [] }, new Map(), new Map());
+  assert.equal(fpLegacy, fpDefaults, "Empty speaker + auto must stay 100% backward-compatible with legacy fingerprint");
+  assert.notEqual(fpLegacy, fpSpeaker, "Changing speaker/voiceSource must invalidate cache fingerprint");
+
+  const fpScriptA = {
+    id: "vg",
+    type: "voice_gen",
+    data: {
+      config: {
+        mode: "script",
+        characters: [{ id: "c1", name: "甲", speaker: "Serena", voiceSource: "preset" }],
+        lines: [{ clipIndex: 1, character: "c1", text: "出发！", instruct: "激动" }],
+      },
+    },
+  };
+  const fpScriptB = {
+    id: "vg",
+    type: "voice_gen",
+    data: {
+      config: {
+        mode: "script",
+        characters: [{ id: "c1", name: "甲", speaker: "Vivian", voiceSource: "preset" }],
+        lines: [{ clipIndex: 1, character: "c1", text: "出发！", instruct: "激动" }],
+      },
+    },
+  };
+  const fpScriptC = {
+    id: "vg",
+    type: "voice_gen",
+    data: {
+      config: {
+        mode: "script",
+        characters: [{ id: "c1", name: "甲", speaker: "Serena", voiceSource: "preset" }],
+        lines: [{ clipIndex: 1, character: "c1", text: "出发！", instruct: "低沉耳语" }],
+      },
+    },
+  };
+  const hA = runner._computeNodeFingerprint(fpScriptA, { edges: [] }, new Map(), new Map());
+  const hB = runner._computeNodeFingerprint(fpScriptB, { edges: [] }, new Map(), new Map());
+  const hC = runner._computeNodeFingerprint(fpScriptC, { edges: [] }, new Map(), new Map());
+  assert.notEqual(hA, hB, "Changing character speaker must invalidate fingerprint");
+  assert.notEqual(hA, hC, "Changing line.instruct must invalidate fingerprint");
+
+  // Single preset ignores stale nonexistent refAudioPath and keeps empty voiceInstruct (no default女声文案)
+  const staleAudio = path.join(dir, "stale_should_not_be_uploaded.wav");
+  const wfSinglePreset = workflowStore.saveWorkflow({
+    name: "Single Preset CustomVoice",
+    nodes: [
+      {
+        id: "vg1",
+        type: "voice_gen",
+        position: { x: 0, y: 0 },
+        data: {
+          config: {
+            mode: "single",
+            text: "欢迎回来。",
+            voiceSource: "preset",
+            speaker: "serena",
+            voiceInstruct: "",
+            refAudioPath: staleAudio,
+          },
+        },
+      },
+    ],
+    edges: [],
+  });
+  const rSingle = await runner.waitForRun(runner.startRun({ workflowId: wfSinglePreset.id }).run.id, 5000);
+  assert.equal(rSingle.run.status, "completed", rSingle.run.error);
+  const subSingle = submitted[submitted.length - 1];
+  assert.equal(subSingle.params.voiceSource, "preset");
+  assert.equal(subSingle.params.speaker, "Serena");
+  assert.equal(subSingle.params.voiceInstruct, "");
+  assert.equal(subSingle.files.refAudio, undefined);
+
+  // Explicit design mode ignores stale refAudioPath and fills default instruct fallback
+  const wfSingleDesign = workflowStore.saveWorkflow({
+    name: "Single Design Fallback",
+    nodes: [
+      {
+        id: "vg_design",
+        type: "voice_gen",
+        position: { x: 0, y: 0 },
+        data: {
+          config: {
+            mode: "single",
+            text: "设计音色测试。",
+            voiceSource: "design",
+            speaker: "Serena",
+            voiceInstruct: "",
+            refAudioPath: staleAudio,
+          },
+        },
+      },
+    ],
+    edges: [],
+  });
+  const rDesign = await runner.waitForRun(runner.startRun({ workflowId: wfSingleDesign.id }).run.id, 5000);
+  assert.equal(rDesign.run.status, "completed", rDesign.run.error);
+  const subDesign = submitted[submitted.length - 1];
+  assert.equal(subDesign.params.voiceSource, "design");
+  assert.equal(subDesign.params.speaker, "");
+  assert.equal(subDesign.params.voiceInstruct, "自然清晰的中文语音");
+  assert.equal(subDesign.files.refAudio, undefined);
+
+  // Script preset skips stale refAudioPath and passes per-line instruct verbatim
+  const wfScriptPreset = workflowStore.saveWorkflow({
+    name: "Script Preset CustomVoice",
+    nodes: [
+      {
+        id: "vg2",
+        type: "voice_gen",
+        position: { x: 0, y: 0 },
+        data: {
+          config: {
+            mode: "script",
+            characters: [
+              { id: "c1", name: "林岚", voiceSource: "preset", speaker: "vivian", refAudioPath: staleAudio },
+              { id: "c2", name: "苏晚", voiceSource: "auto", speaker: "Serena" },
+            ],
+            lines: [
+              { clipIndex: 1, character: "c1", text: "快点跟上！", instruct: "焦急大喊" },
+              { clipIndex: 2, character: "c2", text: "我知道了。", instruct: "温柔低语" },
+            ],
+          },
+        },
+      },
+    ],
+    edges: [],
+  });
+  const rScript = await runner.waitForRun(runner.startRun({ workflowId: wfScriptPreset.id }).run.id, 5000);
+  assert.equal(rScript.run.status, "completed", rScript.run.error);
+  const subScript = submitted[submitted.length - 1];
+  assert.equal(subScript.params.characters[0].voiceSource, "preset");
+  assert.equal(subScript.params.characters[0].speaker, "Vivian");
+  assert.equal(subScript.params.characters[0].refAudioField, undefined);
+  assert.equal(subScript.params.characters[1].voiceSource, "preset");
+  assert.equal(subScript.params.characters[1].speaker, "Serena");
+  assert.equal(subScript.params.lines[0].instruct, "焦急大喊");
+  assert.equal(subScript.params.lines[1].instruct, "温柔低语");
+  assert.deepEqual(Object.keys(subScript.files), []);
+
+  // Real existing stale refAudioPath modified on disk must NOT change cache fingerprint or be uploaded under explicit preset
+  const realStaleAudio = path.join(dir, "real_stale_preset.wav");
+  fs.writeFileSync(realStaleAudio, Buffer.from("wav-stale-v1"));
+  const fpPresetSingleNode = {
+    id: "vg_p_single",
+    type: "voice_gen",
+    data: {
+      config: {
+        mode: "single",
+        text: "固定预设测试",
+        voiceSource: "preset",
+        speaker: "Serena",
+        refAudioPath: realStaleAudio,
+      },
+    },
+  };
+  const fpPresetScriptNode = {
+    id: "vg_p_script",
+    type: "voice_gen",
+    data: {
+      config: {
+        mode: "script",
+        characters: [{ id: "c1", name: "甲", voiceSource: "preset", speaker: "Vivian", refAudioPath: realStaleAudio }],
+        lines: [{ clipIndex: 1, character: "c1", text: "你好" }],
+      },
+    },
+  };
+  const fpPresetSingleBefore = runner._computeNodeFingerprint(fpPresetSingleNode, { edges: [] }, new Map(), new Map());
+  const fpPresetScriptBefore = runner._computeNodeFingerprint(fpPresetScriptNode, { edges: [] }, new Map(), new Map());
+  fs.writeFileSync(realStaleAudio, Buffer.from("wav-stale-v2-completely-different-content"));
+  const fpPresetSingleAfter = runner._computeNodeFingerprint(fpPresetSingleNode, { edges: [] }, new Map(), new Map());
+  const fpPresetScriptAfter = runner._computeNodeFingerprint(fpPresetScriptNode, { edges: [] }, new Map(), new Map());
+  assert.equal(fpPresetSingleBefore, fpPresetSingleAfter, "Modifying unused refAudioPath in single preset mode must not invalidate fingerprint");
+  assert.equal(fpPresetScriptBefore, fpPresetScriptAfter, "Modifying unused refAudioPath in script preset mode must not invalidate fingerprint");
+
+  const wfRealStalePreset = workflowStore.saveWorkflow({
+    name: "Preset Ignores Real Stale RefAudio",
+    nodes: [
+      { ...fpPresetSingleNode, position: { x: 0, y: 0 } },
+    ],
+    edges: [],
+  });
+  const rRealStale = await runner.waitForRun(runner.startRun({ workflowId: wfRealStalePreset.id }).run.id, 5000);
+  assert.equal(rRealStale.run.status, "completed", rRealStale.run.error);
+  assert.equal(submitted[submitted.length - 1].files.refAudio, undefined);
+
+  // Validation failures before submission (single + script modes)
+  const countBefore = submitted.length;
+  for (const badCfg of [
+    { mode: "single", text: "test", voiceSource: "preset", speaker: "" },
+    { mode: "single", text: "test", voiceSource: "clone", speaker: "" },
+    { mode: "single", text: "test", voiceSource: "auto", speaker: "NotASpeaker" },
+    {
+      mode: "script",
+      characters: [{ id: "c1", name: "甲", voiceSource: "auto", speaker: "NotASpeaker" }],
+      lines: [{ clipIndex: 1, character: "c1", text: "test" }],
+    },
+    {
+      mode: "script",
+      characters: [{ id: "c1", name: "甲", voiceSource: "preset", speaker: "" }],
+      lines: [{ clipIndex: 1, character: "c1", text: "test" }],
+    },
+    {
+      mode: "script",
+      characters: [{ id: "c1", name: "甲", voiceSource: "clone", speaker: "", refAudioPath: "" }],
+      lines: [{ clipIndex: 1, character: "c1", text: "test" }],
+    },
+  ]) {
+    const wfBad = workflowStore.saveWorkflow({
+      name: "Bad VoiceGen CV",
+      nodes: [{ id: "vg_bad", type: "voice_gen", position: { x: 0, y: 0 }, data: { config: badCfg } }],
+      edges: [],
+    });
+    const rBad = await runner.waitForRun(runner.startRun({ workflowId: wfBad.id }).run.id, 5000);
+    assert.equal(rBad.run.status, "failed");
+    assert.equal(rBad.run.errorCode, "INVALID_ARGUMENT");
+  }
+  assert.equal(submitted.length, countBefore, "Invalid voice_gen configs must fail before remote submission");
 });

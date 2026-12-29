@@ -562,11 +562,27 @@ export const TtsLipsyncConfigSchema = z
     seed: null,
   });
 
+export const QWEN3_TTS_SPEAKERS = /** @type {const} */ ([
+  "Serena",
+  "Vivian",
+  "Uncle_Fu",
+  "Dylan",
+  "Eric",
+  "Ryan",
+  "Aiden",
+  "Ono_Anna",
+  "Sohee",
+]);
+
+export const VOICE_GEN_SOURCES = /** @type {const} */ (["auto", "preset", "design", "clone"]);
+
 export const VoiceGenCharacterSchema = z.object({
   id: z.string().min(1).max(64),
   name: z.string().max(64).default(""),
   language: z.enum(["auto", "zh", "ja", "en", "ko"]).optional(),
   instruct: z.string().max(1000).default(""),
+  speaker: z.string().max(64).default(""),
+  voiceSource: z.enum(VOICE_GEN_SOURCES).default("auto"),
   refAudioPath: z.string().default(""),
   refAudioPlaceholderFilename: z.string().default(""),
   refText: z.string().max(2000).default(""),
@@ -588,6 +604,8 @@ export const VoiceGenConfigSchema = z
     language: z.enum(["auto", "zh", "ja", "en", "ko"]).default("zh"),
     text: z.string().max(8000).default(""),
     voiceInstruct: z.string().max(1000).default(""),
+    speaker: z.string().max(64).default(""),
+    voiceSource: z.enum(VOICE_GEN_SOURCES).default("auto"),
     refAudioPath: z.string().default(""),
     refAudioPlaceholderFilename: z.string().default(""),
     refText: z.string().max(2000).default(""),
@@ -605,6 +623,8 @@ export const VoiceGenConfigSchema = z
     language: "zh",
     text: "",
     voiceInstruct: "",
+    speaker: "",
+    voiceSource: "auto",
     refAudioPath: "",
     refAudioPlaceholderFilename: "",
     refText: "",

@@ -35,8 +35,10 @@ import {
   compileMotionScript,
   getNodePortSpec,
   normalizeVideoConcatSlots,
+  QWEN3_TTS_SPEAKERS,
   renderTemplate,
   validateWorkflowGraph,
+  VOICE_GEN_SOURCES,
 } from "./workflow-schemas.mjs";
 
 const LOCAL_SYNC_NODE_TYPES = new Set(["prompt", "media", "template", "motion_script"]);
@@ -65,6 +67,54 @@ export function getRequiredCapabilityForNode(node) {
     return engine === "minimax_h3" ? "minimax_h3" : "motion_transfer";
   }
   return type;
+}
+
+export function normalizeQwen3TtsSpeaker(rawSpeaker) {
+  const raw = String(rawSpeaker ?? "").trim();
+  if (!raw) return "";
+  const lower = raw.toLowerCase();
+  const matched = QWEN3_TTS_SPEAKERS.find((sp) => sp.toLowerCase() === lower);
+  if (!matched) {
+    throw new FlowStoreError(
+      "INVALID_ARGUMENT",
+      `不支持的 Qwen3-TTS 预设音色 "${raw}"，可选值：${QWEN3_TTS_SPEAKERS.join(", ")}`
+    );
+  }
+  return matched;
+}
+
+export function resolveVoiceGenSource(rawSource, { hasRefAudio = false, speaker = "" } = {}) {
+  const src = String(rawSource ?? "auto").trim().toLowerCase() || "auto";
+  if (!VOICE_GEN_SOURCES.includes(src)) {
+    throw new FlowStoreError(
+      "INVALID_ARGUMENT",
+      `不支持的音色来源 "${src}"，可选值：${VOICE_GEN_SOURCES.join(", ")}`
+    );
+  }
+  if (src === "auto") {
+    if (hasRefAudio) return "clone";
+    if (speaker) return "preset";
+    return "design";
+  }
+  if (src === "preset") {
+    if (!speaker) {
+      throw new FlowStoreError(
+        "INVALID_ARGUMENT",
+        "已选择预设音色 (preset)，但未指定合法的 speaker 声优名称。"
+      );
+    }
+    return "preset";
+  }
+  if (src === "clone") {
+    if (!hasRefAudio) {
+      throw new FlowStoreError(
+        "INVALID_ARGUMENT",
+        "已选择参考音频克隆 (clone)，但未提供参考音频 (refAudio)。"
+      );
+    }
+    return "clone";
+  }
+  return "design";
 }
 
 export function alignMinimaxH3FrameCount(durationSec, fps = 24, maxFrames = null) {
@@ -582,23 +632,43 @@ function canonicalizeConfigForFingerprint(
       generateSubtitles: cfg.generateSubtitles !== false,
       seed: cfg.seed ?? null,
     };
+    const normalizeSpeakerForFp = (val) => {
+      const s = String(val ?? "").trim();
+      if (!s) return "";
+      const found = QWEN3_TTS_SPEAKERS.find((sp) => sp.toLowerCase() === s.toLowerCase());
+      return found || s;
+    };
+    const normalizeSourceForFp = (val) => {
+      const s = String(val ?? "auto").trim().toLowerCase() || "auto";
+      return VOICE_GEN_SOURCES.includes(s) ? s : "auto";
+    };
     if (mode === "single") {
+      const speaker = normalizeSpeakerForFp(cfg.speaker);
+      const voiceSource = normalizeSourceForFp(cfg.voiceSource);
       return {
         ...base,
         text: String(cfg.text || "").trim(),
         voiceInstruct: String(cfg.voiceInstruct || "").trim(),
         refText: String(cfg.refText || "").trim(),
+        ...(speaker ? { speaker } : {}),
+        ...(voiceSource !== "auto" ? { voiceSource } : {}),
       };
     }
     const characters = Array.isArray(cfg.characters)
-      ? cfg.characters.map((ch) => ({
-          id: String(ch?.id || "").trim(),
-          name: String(ch?.name || "").trim(),
-          ...(ch?.language ? { language: String(ch.language) } : {}),
-          instruct: String(ch?.instruct || "").trim(),
-          refText: String(ch?.refText || "").trim(),
-          sampleText: String(ch?.sampleText || "").trim(),
-        }))
+      ? cfg.characters.map((ch) => {
+          const chSpeaker = normalizeSpeakerForFp(ch?.speaker);
+          const chVoiceSource = normalizeSourceForFp(ch?.voiceSource);
+          return {
+            id: String(ch?.id || "").trim(),
+            name: String(ch?.name || "").trim(),
+            ...(ch?.language ? { language: String(ch.language) } : {}),
+            instruct: String(ch?.instruct || "").trim(),
+            ...(chSpeaker ? { speaker: chSpeaker } : {}),
+            ...(chVoiceSource !== "auto" ? { voiceSource: chVoiceSource } : {}),
+            refText: String(ch?.refText || "").trim(),
+            sampleText: String(ch?.sampleText || "").trim(),
+          };
+        })
       : [];
     const lines = Array.isArray(cfg.lines)
       ? cfg.lines.map((ln) => ({
@@ -1161,9 +1231,11 @@ export class FlowWorkflowRunner {
       const vMode = vCfg.mode === "script" ? "script" : "single";
       const vFileMeta = {};
       if (vMode === "single") {
+        const vRawSource = String(vCfg.voiceSource || "auto").trim().toLowerCase() || "auto";
+        const useRefAudio = vRawSource === "auto" || vRawSource === "clone";
         const hasWiredAudio = incoming.some((e) => e.targetHandle === "refAudio");
         const rawRefAudio = String(vCfg.refAudioPath || "").trim();
-        if (!hasWiredAudio && rawRefAudio) {
+        if (useRefAudio && !hasWiredAudio && rawRefAudio) {
           try {
             const absRef = path.resolve(rawRefAudio);
             const st = fs.statSync(absRef);
@@ -1181,6 +1253,9 @@ export class FlowWorkflowRunner {
       } else if (Array.isArray(vCfg.characters)) {
         const charRefs = {};
         for (let idx = 0; idx < vCfg.characters.length; idx += 1) {
+          const chRawSource =
+            String(vCfg.characters[idx]?.voiceSource || "auto").trim().toLowerCase() || "auto";
+          if (chRawSource !== "auto" && chRawSource !== "clone") continue;
           const rawChRef = String(vCfg.characters[idx]?.refAudioPath || "").trim();
           if (!rawChRef) continue;
           try {
@@ -1266,9 +1341,18 @@ export class FlowWorkflowRunner {
         ? cfg.mediaPaths.map((p) => String(p || "").trim()).filter(Boolean)
         : [];
       if (rawPaths.length === 0) {
-        return { image: null, images: [] };
+        throw new FlowStoreError(
+          "INVALID_ARGUMENT",
+          "媒体节点 mediaPaths 为空，未配置有效本地图片路径；已拦截执行。"
+        );
       }
       const validated = validateMediaInputPaths({ referenceImagePaths: rawPaths });
+      if (!Array.isArray(validated.referenceImagePaths) || validated.referenceImagePaths.length === 0) {
+        throw new FlowStoreError(
+          "INVALID_ARGUMENT",
+          "媒体节点 mediaPaths 未解析到有效本地图片路径；已拦截执行。"
+        );
+      }
       return {
         image: validated.referenceImagePaths[0] ?? null,
         images: validated.referenceImagePaths,
@@ -1737,11 +1821,27 @@ export class FlowWorkflowRunner {
         return typeof val === "string" ? val.trim() : "";
       };
 
-      const startFrame = normalizeSingleImage(getSingleInput("startFrame").value);
-      const endFrame = normalizeSingleImage(getSingleInput("endFrame").value);
+      const startFrameInput = getSingleInput("startFrame");
+      const endFrameInput = getSingleInput("endFrame");
+      const startFrame = normalizeSingleImage(startFrameInput.value);
+      const endFrame = normalizeSingleImage(endFrameInput.value);
       const refs = getMultiImagesInput("refs");
 
       const videoMode = cfg.videoMode === "ingredients" ? "ingredients" : "frames";
+      if (videoMode === "frames") {
+        if (startFrameInput.edge && !startFrame) {
+          throw new FlowStoreError(
+            "INVALID_ARGUMENT",
+            "视频生成节点 (frames 模式) 已连接首帧端口 (startFrame)，但上游输出的首帧图片路径为空；已拦截以防静默退化为纯文生视频。"
+          );
+        }
+        if (endFrameInput.edge && !endFrame) {
+          throw new FlowStoreError(
+            "INVALID_ARGUMENT",
+            "视频生成节点 (frames 模式) 已连接尾帧端口 (endFrame)，但上游输出的尾帧图片路径为空；已拦截以防静默退化为无尾帧生成。"
+          );
+        }
+      }
       const referenceImagePaths =
         videoMode === "frames" ? (startFrame ? [startFrame] : []) : refs;
       const endFramePath = videoMode === "frames" ? endFrame : "";
@@ -2374,7 +2474,14 @@ export class FlowWorkflowRunner {
       let refAudioPath = "";
 
       if (mode === "i2v" || mode === "flf2v") {
-        const rawStart = normalizeSinglePath(getSingleInput("startFrame").value);
+        const startInput = getSingleInput("startFrame");
+        const rawStart = normalizeSinglePath(startInput.value);
+        if (mode === "i2v" && startInput.edge && !rawStart) {
+          throw new FlowStoreError(
+            "INVALID_ARGUMENT",
+            "MiniMax-H3 图生视频 (i2v) 已连接首帧端口 (startFrame)，但上游输出的首帧图片路径为空；已拦截以防静默退化为纯文生视频。"
+          );
+        }
         if (rawStart) {
           startFramePath = assertValidLocalFile(rawStart, "首帧图片").absPath;
           files.startFrame = startFramePath;
@@ -2542,26 +2649,45 @@ export class FlowWorkflowRunner {
             "配音节点 (single 模式) 的台词文本 (text) 不能为空。"
           );
         }
-        const { value: wiredRefAudio } = getSingleInput("refAudio");
-        const rawRefAudio =
-          typeof wiredRefAudio === "string" && wiredRefAudio.trim()
-            ? wiredRefAudio.trim()
-            : String(cfg.refAudioPath || "").trim();
-        if (rawRefAudio) {
-          const { absPath: refAudioPath } = assertValidLocalFile(
-            rawRefAudio,
-            "配音参考音频",
-            SUPPORTED_AUDIO_INPUT_EXTS
+        const rawSource = String(cfg.voiceSource || "auto").trim().toLowerCase() || "auto";
+        if (!VOICE_GEN_SOURCES.includes(rawSource)) {
+          throw new FlowStoreError(
+            "INVALID_ARGUMENT",
+            `不支持的音色来源 "${rawSource}"，可选值：${VOICE_GEN_SOURCES.join(", ")}`
           );
-          files.refAudio = refAudioPath;
         }
+        const speaker = normalizeQwen3TtsSpeaker(cfg.speaker);
+        if (rawSource === "auto" || rawSource === "clone") {
+          const { value: wiredRefAudio } = getSingleInput("refAudio");
+          const rawRefAudio =
+            typeof wiredRefAudio === "string" && wiredRefAudio.trim()
+              ? wiredRefAudio.trim()
+              : String(cfg.refAudioPath || "").trim();
+          if (rawRefAudio) {
+            const { absPath: refAudioPath } = assertValidLocalFile(
+              rawRefAudio,
+              "配音参考音频",
+              SUPPORTED_AUDIO_INPUT_EXTS
+            );
+            files.refAudio = refAudioPath;
+          }
+        }
+        const effectiveSource = resolveVoiceGenSource(rawSource, {
+          hasRefAudio: Boolean(files.refAudio),
+          speaker,
+        });
+        const rawVoiceInstruct = String(cfg.voiceInstruct || "").trim();
         const voiceInstruct =
-          String(cfg.voiceInstruct || "").trim() || (!files.refAudio ? "自然清晰的中文语音" : "");
+          effectiveSource === "design"
+            ? rawVoiceInstruct || "自然清晰的中文语音"
+            : rawVoiceInstruct;
         params = {
           mode: "single",
           language,
           text: effectiveText,
           voiceInstruct,
+          speaker: effectiveSource === "preset" ? speaker : "",
+          voiceSource: effectiveSource,
           refText: String(cfg.refText || "").trim(),
           speed,
           generateSubtitles,
@@ -2596,22 +2722,38 @@ export class FlowWorkflowRunner {
           }
           validCharKeys.add(chId);
           validCharKeys.add(chName);
-          const chRefRaw = String(ch.refAudioPath || "").trim();
-          let refAudioField = "";
-          if (chRefRaw) {
-            const { absPath: chRefAbs } = assertValidLocalFile(
-              chRefRaw,
-              `角色 "${chName}" 参考音频`,
-              SUPPORTED_AUDIO_INPUT_EXTS
+          const chRawSource = String(ch.voiceSource || "auto").trim().toLowerCase() || "auto";
+          if (!VOICE_GEN_SOURCES.includes(chRawSource)) {
+            throw new FlowStoreError(
+              "INVALID_ARGUMENT",
+              `角色 "${chName}" 的音色来源 "${chRawSource}" 不受支持，可选值：${VOICE_GEN_SOURCES.join(", ")}`
             );
-            refAudioField = `charRefAudio_${idx}`;
-            files[refAudioField] = chRefAbs;
           }
+          const chSpeaker = normalizeQwen3TtsSpeaker(ch.speaker);
+          let refAudioField = "";
+          if (chRawSource === "auto" || chRawSource === "clone") {
+            const chRefRaw = String(ch.refAudioPath || "").trim();
+            if (chRefRaw) {
+              const { absPath: chRefAbs } = assertValidLocalFile(
+                chRefRaw,
+                `角色 "${chName}" 参考音频`,
+                SUPPORTED_AUDIO_INPUT_EXTS
+              );
+              refAudioField = `charRefAudio_${idx}`;
+              files[refAudioField] = chRefAbs;
+            }
+          }
+          const resolvedSource = resolveVoiceGenSource(chRawSource, {
+            hasRefAudio: Boolean(refAudioField),
+            speaker: chSpeaker,
+          });
           sanitizedCharacters.push({
             id: chId,
             name: chName,
             ...(ch.language ? { language: String(ch.language) } : {}),
             instruct: String(ch.instruct || "").trim(),
+            speaker: resolvedSource === "preset" ? chSpeaker : "",
+            voiceSource: resolvedSource,
             ...(refAudioField ? { refAudioField } : {}),
             refText: String(ch.refText || "").trim(),
             sampleText: String(ch.sampleText || "").trim(),

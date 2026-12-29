@@ -3563,14 +3563,52 @@ test("Google Flow Studio Workflow Canvas UI acceptance suite", async (t) => {
     await voiceNode.getByRole("button", { name: "清除锁定种子" }).click();
     assert.equal(await voiceNode.locator('.wf-seed-row input[type="number"]').inputValue(), "");
 
+    // 1b. Single mode: switch built-in speaker ThemedSelect and verify label changes from 声线描述 to 情绪语气
+    await voiceNode.getByText("声线描述").waitFor({ state: "visible" });
+    const singleSpeakerTrigger = voiceNode.locator('[data-wf-voice-field="speaker"] .themed-select-trigger');
+    await singleSpeakerTrigger.waitFor({ state: "visible" });
+    await singleSpeakerTrigger.click();
+    await frame.locator('.themed-select-menu [data-select-option="Serena"]').click();
+    await voiceNode.getByText("情绪语气").waitFor({ state: "visible" });
+    assert.equal(await singleSpeakerTrigger.getAttribute("data-value"), "Serena");
+    assert.equal(
+      await voiceNode.locator('[data-wf-voice-field="voiceInstruct"]').getAttribute("placeholder"),
+      "输入情绪或语气指令…"
+    );
+    await singleSpeakerTrigger.click();
+    await frame.locator('.themed-select-menu [data-select-option=""]').click();
+    await voiceNode.getByText("声线描述").waitFor({ state: "visible" });
+    assert.equal(await singleSpeakerTrigger.getAttribute("data-value"), "");
+
     // 2. Toggle VoiceGenNode single -> script mode and add character + script line
     await voiceNode.locator('[data-wf-voice-mode="script"]').click();
     await voiceNode.locator('[data-wf-voice-field="clipDurationSec"]').waitFor({ state: "visible" });
     assert.equal(await voiceNode.locator('[data-wf-voice-field="clipDurationSec"]').inputValue(), "5.17");
     await voiceNode.locator('[data-wf-voice-add-char="true"]').click();
-    await voiceNode.locator('[data-wf-voice-char-row="0"]').waitFor({ state: "visible" });
+    const charRow0 = voiceNode.locator('[data-wf-voice-char-row="0"]');
+    await charRow0.waitFor({ state: "visible" });
+
+    // Character speaker switch: Serena hides char.instruct; Custom Design restores it
+    const charInstruct0 = charRow0.locator('input[placeholder="声线与语气描述"]');
+    await charInstruct0.waitFor({ state: "visible" });
+    const charSpeakerTrigger0 = charRow0.locator('[data-wf-voice-char-speaker="0"] .themed-select-trigger');
+    await charSpeakerTrigger0.click();
+    await frame.locator('.themed-select-menu [data-select-option="Serena"]').click();
+    assert.equal(await charSpeakerTrigger0.getAttribute("data-value"), "Serena");
+    assert.equal(await charInstruct0.count(), 0, "Selecting built-in speaker must hide char.instruct input");
+    await charSpeakerTrigger0.click();
+    await frame.locator('.themed-select-menu [data-select-option=""]').click();
+    assert.equal(await charSpeakerTrigger0.getAttribute("data-value"), "");
+    await charInstruct0.waitFor({ state: "visible" });
+
     await voiceNode.locator('[data-wf-voice-add-line="true"]').click();
-    await voiceNode.locator('[data-wf-voice-line-row="0"]').waitFor({ state: "visible" });
+    const lineRow0 = voiceNode.locator('[data-wf-voice-line-row="0"]');
+    await lineRow0.waitFor({ state: "visible" });
+    const lineInstruct0 = lineRow0.locator('[data-wf-voice-line-instruct="0"]');
+    await lineInstruct0.waitFor({ state: "visible" });
+    await lineInstruct0.fill("压低声音急切追问");
+    assert.equal(await lineInstruct0.inputValue(), "压低声音急切追问");
+
     assert.equal(await frame.locator("#workflow-workspace select").count(), 0, "VoiceGenNode must not use native <select>");
 
     const voiceZhText = (await voiceNode.innerText()) || "";
@@ -3610,10 +3648,195 @@ test("Google Flow Studio Workflow Canvas UI acceptance suite", async (t) => {
     });
     await catNode.getByText("Wired subtitles").waitFor({ state: "visible" });
     await catNode.getByText("Voice Volume").waitFor({ state: "visible" });
+    assert.equal(
+      await voiceNode.locator('[data-wf-voice-line-instruct="0"]').getAttribute("placeholder"),
+      "Line emotion or tone…"
+    );
     const voiceEnText = (await voiceNode.innerText()) || "";
     const catEnText = (await catNode.innerText()) || "";
     assert.equal(voiceEnText.includes("·"), false, `en VoiceGenNode must not contain middle dot: ${voiceEnText}`);
     assert.equal(catEnText.includes("·"), false, `en 3-track VideoConcatNode must not contain middle dot: ${catEnText}`);
+
+    const inv = await inspectFrameInvariants(contentFrame);
+    assert.equal(inv.overflowX, false);
+    assert.deepEqual(inv.overlaps, []);
+    assert.deepEqual(inv.badStepMatches, []);
+    assert.deepEqual(errors, []);
+    await context.close();
+  });
+
+  // 15. VoiceGenNode preset + wired refAudio honesty, lowercase speaker normalization & EN select overflow check
+  await t.test("VoiceGenNode preset+wired refAudio honesty, lowercase speaker normalization and EN Custom Design fit", async () => {
+    const context = await browser.newContext({ viewport: { width: 1360, height: 900 } });
+    const page = await context.newPage();
+    const errors = await attachErrorListeners(page);
+
+    const presetRefWf = {
+      id: "wf_voice_preset_ref",
+      name: "Voice Preset + Wired Ref",
+      description: "",
+      isPreset: false,
+      nodes: [
+        {
+          id: "bgm_ref",
+          type: "bgm_gen",
+          position: { x: 40, y: 120 },
+          data: {
+            config: {
+              prompt: "dry voice ref",
+              durationSec: 5,
+              instrumental: false,
+              tags: "",
+              seed: null,
+            },
+          },
+        },
+        {
+          id: "voice_p",
+          type: "voice_gen",
+          position: { x: 440, y: 60 },
+          data: {
+            label: "AI 配音",
+            config: {
+              mode: "single",
+              language: "zh",
+              speaker: "serena",
+              voiceSource: "preset",
+              text: "测试显式声优与外接参考音频。",
+              voiceInstruct: "轻柔克制",
+              refAudioPath: "",
+              refText: "",
+              clipDurationSec: 5.17,
+              characters: [
+                {
+                  id: "S1",
+                  name: "角色一",
+                  speaker: "serena",
+                  voiceSource: "preset",
+                  instruct: "",
+                  refAudioPath: "",
+                  refText: "",
+                  sampleText: "",
+                },
+                {
+                  id: "S2",
+                  name: "角色二",
+                  speaker: "",
+                  voiceSource: "auto",
+                  instruct: "冷静低沉",
+                  refAudioPath: "",
+                  refText: "",
+                  sampleText: "",
+                },
+              ],
+              lines: [
+                {
+                  clipIndex: 1,
+                  offsetSec: 0.25,
+                  character: "S1",
+                  text: "先走这里。",
+                  instruct: "小声提醒",
+                },
+              ],
+              speed: 1.0,
+              generateSubtitles: true,
+              speakerPrefixInSubtitles: true,
+              fitToClipSlot: true,
+              seed: null,
+            },
+          },
+        },
+      ],
+      edges: [
+        {
+          id: "e_ref_aud",
+          source: "bgm_ref",
+          sourceHandle: "audio",
+          target: "voice_p",
+          targetHandle: "refAudio",
+        },
+      ],
+      createdAt: "2026-12-29T00:00:00.000Z",
+      updatedAt: "2026-12-29T00:00:00.000Z",
+    };
+
+    await page.goto(server.url);
+    await page.exposeFunction("__handleToolCall", async (name, args) => {
+      if (name === "get_state") {
+        return { content: [{ type: "text", text: "ok" }], structuredContent: defaultStatePayload({ jobs: [] }) };
+      }
+      if (name === "flow_list_models") return defaultModelsResponse();
+      if (name === "flow_list_workflows") {
+        return {
+          content: [{ type: "text", text: "ok" }],
+          structuredContent: { ok: true, presets: PRESETS, workflows: [presetRefWf] },
+        };
+      }
+      if (name === "list_workflow_runs") {
+        return { content: [{ type: "text", text: "ok" }], structuredContent: { ok: true, runs: [] } };
+      }
+      if (name === "upload_media") {
+        return {
+          content: [{ type: "text", text: "ok" }],
+          structuredContent: { ok: true, path: "/tmp/uploaded_ref.wav" },
+        };
+      }
+      return { content: [{ type: "text", text: "ok" }], structuredContent: { ok: true } };
+    });
+
+    await page.evaluate(() => window.__mountStudio());
+    const frame = page.frameLocator("#studio-frame");
+    const frameHandle = await page.$("#studio-frame");
+    const contentFrame = await frameHandle.contentFrame();
+
+    await frame.locator("#btn-view-workflow").click();
+    const voiceNode = frame.locator('[data-wf-node-id="voice_p"]');
+    await voiceNode.waitFor({ state: "visible" });
+
+    // 1. Lowercase "serena" + voiceSource="preset" + wired refAudio: speaker selector stays visible and normalized
+    const speakerTrigger = voiceNode.locator('[data-wf-voice-field="speaker"] .themed-select-trigger');
+    await speakerTrigger.waitFor({ state: "visible" });
+    assert.equal(await speakerTrigger.getAttribute("data-value"), "Serena");
+    await voiceNode.getByText("情绪语气").waitFor({ state: "visible" });
+    assert.equal(await voiceNode.locator('[data-wf-voice-wired-ref="true"]').count(), 1);
+    assert.equal(await voiceNode.locator('[data-wf-voice-field="refText"]').count(), 0);
+
+    // 2. Switching back to Custom Design resets voiceSource="auto", hides speaker selector, reveals refText clone UI
+    await speakerTrigger.click();
+    await frame.locator('.themed-select-menu [data-select-option=""]').click();
+    assert.equal(await voiceNode.locator('[data-wf-voice-field="speaker"]').count(), 0);
+    await voiceNode.locator('[data-wf-voice-field="refText"]').waitFor({ state: "visible" });
+    assert.equal(await voiceNode.locator('[data-wf-voice-wired-ref="true"]').count(), 1);
+
+    // 3. Script mode: lowercase "serena" character normalizes to "Serena" and hides char.instruct; Custom Design row shows char.instruct
+    await voiceNode.locator('[data-wf-voice-mode="script"]').click();
+    const char0Trigger = voiceNode.locator('[data-wf-voice-char-speaker="0"] .themed-select-trigger');
+    await char0Trigger.waitFor({ state: "visible" });
+    assert.equal(await char0Trigger.getAttribute("data-value"), "Serena");
+    assert.equal(
+      await voiceNode.locator('[data-wf-voice-char-row="0"] input[placeholder="声线与语气描述"]').count(),
+      0
+    );
+    await voiceNode.locator('[data-wf-voice-char-row="1"] input[placeholder="声线与语气描述"]').waitFor({ state: "visible" });
+
+    // 4. Switch to English & verify "Custom Design" trigger fits inside 124px without truncation/overflow + invariants
+    await page.evaluate(() => {
+      window.__pushToolResult({ settings: { language: "en" } });
+    });
+    const char1TriggerText = voiceNode.locator('[data-wf-voice-char-speaker="1"] .themed-select-trigger-text');
+    await char1TriggerText.getByText("Custom Design").waitFor({ state: "visible" });
+    const fitMetrics = await char1TriggerText.evaluate((el) => ({
+      scrollWidth: el.scrollWidth,
+      clientWidth: el.clientWidth,
+    }));
+    assert.ok(
+      fitMetrics.scrollWidth <= fitMetrics.clientWidth + 1,
+      `Expected English "Custom Design" to fit without truncation, got scrollWidth=${fitMetrics.scrollWidth}, clientWidth=${fitMetrics.clientWidth}`
+    );
+
+    const voiceEnText = (await voiceNode.innerText()) || "";
+    assert.equal(voiceEnText.includes("·"), false, `en VoiceGenNode must not contain middle dot: ${voiceEnText}`);
+    assert.equal(await frame.locator("#workflow-workspace select").count(), 0);
 
     const inv = await inspectFrameInvariants(contentFrame);
     assert.equal(inv.overflowX, false);

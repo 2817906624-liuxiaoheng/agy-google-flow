@@ -4397,7 +4397,7 @@ export const App: React.FC = () => {
                   },
                 };
               }
-              if (n.type === "tts_lipsync" || n.type === "voice_gen") {
+              if (n.type === "tts_lipsync") {
                 return {
                   ...n,
                   data: {
@@ -4406,6 +4406,20 @@ export const App: React.FC = () => {
                       ...(n.data.config as unknown as Record<string, unknown>),
                       refAudioPath: uploadedPath,
                       refAudioPlaceholderFilename: undefined,
+                    } as WorkflowNode["data"]["config"],
+                  },
+                };
+              }
+              if (n.type === "voice_gen") {
+                return {
+                  ...n,
+                  data: {
+                    ...n.data,
+                    config: {
+                      ...(n.data.config as unknown as Record<string, unknown>),
+                      refAudioPath: uploadedPath,
+                      refAudioPlaceholderFilename: undefined,
+                      voiceSource: "auto",
                     } as WorkflowNode["data"]["config"],
                   },
                 };

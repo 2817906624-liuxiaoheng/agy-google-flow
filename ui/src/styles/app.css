@@ -6350,6 +6350,11 @@
     min-width: 0;
   }
 
+  .wf-voice-speaker-select {
+    width: 124px;
+    flex-shrink: 0;
+  }
+
   .wf-voice-summary-bar {
     display: flex;
     align-items: center;

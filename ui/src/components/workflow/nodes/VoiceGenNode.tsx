@@ -16,6 +16,24 @@ import { ThemedSelect } from "../../ui/themed-select";
 import { WorkflowNodeShell } from "./WorkflowNodeShell";
 
 const VOICE_GEN_MAX_SEED = 2147483647;
+const QWEN3_TTS_SPEAKERS = [
+  "Serena",
+  "Vivian",
+  "Uncle_Fu",
+  "Dylan",
+  "Eric",
+  "Ryan",
+  "Aiden",
+  "Ono_Anna",
+  "Sohee",
+] as const;
+
+function normalizeSpeakerForSelect(rawSpeaker: unknown, rawVoiceSource: unknown): string {
+  if (rawVoiceSource === "design") return "";
+  const candidate = typeof rawSpeaker === "string" ? rawSpeaker.trim().toLowerCase() : "";
+  if (!candidate) return "";
+  return QWEN3_TTS_SPEAKERS.find((name) => name.toLowerCase() === candidate) ?? "";
+}
 
 function countSrtCues(srtText: string): number {
   const clean = srtText.trim();
@@ -48,6 +66,9 @@ export const VoiceGenNode: React.FC<NodeProps<RfWorkflowNode>> = ({ id, data, se
       ? cfg.language
       : "zh";
   const text = typeof cfg.text === "string" ? cfg.text : "";
+  const rawVoiceSource = cfg.voiceSource;
+  const hasExplicitPreset = rawVoiceSource === "preset";
+  const speaker = normalizeSpeakerForSelect(cfg.speaker, rawVoiceSource);
   const voiceInstruct = typeof cfg.voiceInstruct === "string" ? cfg.voiceInstruct : "";
   const refAudioPath = typeof cfg.refAudioPath === "string" ? cfg.refAudioPath.trim() : "";
   const refAudioPlaceholder =
@@ -128,6 +149,14 @@ export const VoiceGenNode: React.FC<NodeProps<RfWorkflowNode>> = ({ id, data, se
     [clipDurationSec, id, runtime]
   );
 
+  const speakerOptions = React.useMemo(
+    () => [
+      { value: "", label: t("wfVoiceSpeakerCustom") },
+      ...QWEN3_TTS_SPEAKERS.map((name) => ({ value: name, label: name })),
+    ],
+    [t]
+  );
+
   const addCharacter = () => {
     if (characters.length >= 16) return;
     const newId = nextCharacterId(characters);
@@ -136,6 +165,8 @@ export const VoiceGenNode: React.FC<NodeProps<RfWorkflowNode>> = ({ id, data, se
     const nextChar: VoiceGenCharacterCard = {
       id: newId,
       name: defaultName,
+      speaker: "",
+      voiceSource: "auto",
       instruct: "",
       refAudioPath: "",
       refText: "",
@@ -279,22 +310,49 @@ export const VoiceGenNode: React.FC<NodeProps<RfWorkflowNode>> = ({ id, data, se
               )}
             </div>
 
-            {!hasAnyRefAudio ? (
-              <div className="wf-field">
-                <label>{t("wfVoiceInstructLabel")}</label>
-                <input
-                  type="text"
-                  className="wf-input-sm"
-                  data-wf-voice-field="voiceInstruct"
-                  value={voiceInstruct}
-                  placeholder={t("wfVoiceInstructPlaceholder")}
-                  disabled={runtime.isPreset}
-                  onChange={(e) => {
-                    const val = e.target.value;
-                    runtime.onUpdateNodeConfig(id, (prev) => ({ ...prev, voiceInstruct: val }));
-                  }}
-                />
-              </div>
+            {!hasAnyRefAudio || hasExplicitPreset ? (
+              <>
+                <div className="wf-field">
+                  <label>{t("wfVoiceSpeakerLabel")}</label>
+                  <div data-wf-voice-field="speaker">
+                    <ThemedSelect
+                      value={speaker}
+                      ariaLabel={t("wfVoiceSpeakerLabel")}
+                      disabled={runtime.isPreset}
+                      options={speakerOptions}
+                      onChange={(val) =>
+                        runtime.onUpdateNodeConfig(id, (prev) => ({
+                          ...prev,
+                          speaker: val,
+                          voiceSource: val ? "preset" : "auto",
+                        }))
+                      }
+                    />
+                  </div>
+                </div>
+
+                <div className="wf-field">
+                  <label>
+                    {speaker ? t("wfVoiceEmotionInstructLabel") : t("wfVoiceInstructLabel")}
+                  </label>
+                  <input
+                    type="text"
+                    className="wf-input-sm"
+                    data-wf-voice-field="voiceInstruct"
+                    value={voiceInstruct}
+                    placeholder={
+                      speaker
+                        ? t("wfVoiceEmotionInstructPlaceholder")
+                        : t("wfVoiceInstructPlaceholder")
+                    }
+                    disabled={runtime.isPreset}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      runtime.onUpdateNodeConfig(id, (prev) => ({ ...prev, voiceInstruct: val }));
+                    }}
+                  />
+                </div>
+              </>
             ) : null}
 
             <div className="wf-field">
@@ -365,7 +423,7 @@ export const VoiceGenNode: React.FC<NodeProps<RfWorkflowNode>> = ({ id, data, se
               ) : null}
             </div>
 
-            {hasAnyRefAudio ? (
+            {hasAnyRefAudio && !hasExplicitPreset ? (
               <div className="wf-field">
                 <label>{t("wfVoiceRefTextLabel")}</label>
                 <input
@@ -446,45 +504,67 @@ export const VoiceGenNode: React.FC<NodeProps<RfWorkflowNode>> = ({ id, data, se
                   data-wf-voice-char-list="true"
                   onWheel={(e) => e.stopPropagation()}
                 >
-                  {characters.map((char, idx) => (
-                    <div
-                      key={`${char.id}-${idx}`}
-                      className="wf-voice-item-row"
-                      data-wf-voice-char-row={String(idx)}
-                    >
-                      <div className="wf-voice-item-head">
-                        <input
-                          type="text"
-                          className="wf-input-sm"
-                          style={{ flex: 1, minWidth: 0 }}
-                          value={char.name}
-                          placeholder={t("wfVoiceCharNamePlaceholder")}
-                          aria-label={t("wfVoiceCharNamePlaceholder")}
-                          disabled={runtime.isPreset}
-                          onChange={(e) => updateCharacter(idx, { name: e.target.value })}
-                        />
-                        <button
-                          type="button"
-                          className="wf-slot-icon-btn is-danger"
-                          disabled={runtime.isPreset}
-                          aria-label={t("wfVoiceRemoveChar")}
-                          title={t("wfVoiceRemoveChar")}
-                          onClick={() => removeCharacter(idx)}
-                        >
-                          <Trash2 size={11} strokeWidth={1.85} aria-hidden="true" />
-                        </button>
+                  {characters.map((char, idx) => {
+                    const charSpeaker = normalizeSpeakerForSelect(char.speaker, char.voiceSource);
+                    return (
+                      <div
+                        key={`${char.id}-${idx}`}
+                        className="wf-voice-item-row"
+                        data-wf-voice-char-row={String(idx)}
+                      >
+                        <div className="wf-voice-item-head">
+                          <input
+                            type="text"
+                            className="wf-input-sm"
+                            style={{ flex: 1, minWidth: 0 }}
+                            value={char.name}
+                            placeholder={t("wfVoiceCharNamePlaceholder")}
+                            aria-label={t("wfVoiceCharNamePlaceholder")}
+                            disabled={runtime.isPreset}
+                            onChange={(e) => updateCharacter(idx, { name: e.target.value })}
+                          />
+                          <div
+                            className="wf-voice-speaker-select"
+                            data-wf-voice-char-speaker={String(idx)}
+                          >
+                            <ThemedSelect
+                              value={charSpeaker}
+                              ariaLabel={t("wfVoiceSpeakerLabel")}
+                              disabled={runtime.isPreset}
+                              options={speakerOptions}
+                              onChange={(val) =>
+                                updateCharacter(idx, {
+                                  speaker: val,
+                                  voiceSource: val ? "preset" : "auto",
+                                })
+                              }
+                            />
+                          </div>
+                          <button
+                            type="button"
+                            className="wf-slot-icon-btn is-danger"
+                            disabled={runtime.isPreset}
+                            aria-label={t("wfVoiceRemoveChar")}
+                            title={t("wfVoiceRemoveChar")}
+                            onClick={() => removeCharacter(idx)}
+                          >
+                            <Trash2 size={11} strokeWidth={1.85} aria-hidden="true" />
+                          </button>
+                        </div>
+                        {!charSpeaker ? (
+                          <input
+                            type="text"
+                            className="wf-input-sm"
+                            value={char.instruct}
+                            placeholder={t("wfVoiceCharInstructPlaceholder")}
+                            aria-label={t("wfVoiceCharInstructPlaceholder")}
+                            disabled={runtime.isPreset}
+                            onChange={(e) => updateCharacter(idx, { instruct: e.target.value })}
+                          />
+                        ) : null}
                       </div>
-                      <input
-                        type="text"
-                        className="wf-input-sm"
-                        value={char.instruct}
-                        placeholder={t("wfVoiceCharInstructPlaceholder")}
-                        aria-label={t("wfVoiceCharInstructPlaceholder")}
-                        disabled={runtime.isPreset}
-                        onChange={(e) => updateCharacter(idx, { instruct: e.target.value })}
-                      />
-                    </div>
-                  ))}
+                    );
+                  })}
                 </div>
               ) : null}
             </div>
@@ -577,6 +657,16 @@ export const VoiceGenNode: React.FC<NodeProps<RfWorkflowNode>> = ({ id, data, se
                           aria-label={t("wfVoiceLineTextPlaceholder")}
                           disabled={runtime.isPreset}
                           onChange={(e) => updateLine(idx, { text: e.target.value })}
+                        />
+                        <input
+                          type="text"
+                          className="wf-input-sm"
+                          data-wf-voice-line-instruct={String(idx)}
+                          value={line.instruct || ""}
+                          placeholder={t("wfVoiceLineInstructPlaceholder")}
+                          aria-label={t("wfVoiceLineInstructPlaceholder")}
+                          disabled={runtime.isPreset}
+                          onChange={(e) => updateLine(idx, { instruct: e.target.value })}
                         />
                       </div>
                     );

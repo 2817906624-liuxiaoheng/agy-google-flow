@@ -252,11 +252,14 @@ export interface VideoMattingNodeConfig {
 
 export type VoiceGenMode = "single" | "script";
 export type VoiceGenLanguage = "auto" | "zh" | "ja" | "en" | "ko";
+export type VoiceGenSource = "auto" | "preset" | "design" | "clone";
 
 export interface VoiceGenCharacterCard {
   id: string;
   name: string;
   language?: VoiceGenLanguage;
+  speaker?: string;
+  voiceSource?: VoiceGenSource;
   instruct: string;
   refAudioPath: string;
   refAudioPlaceholderFilename?: string;
@@ -276,6 +279,8 @@ export interface VoiceGenScriptLine {
 export interface VoiceGenNodeConfig {
   mode: VoiceGenMode;
   language: VoiceGenLanguage;
+  speaker?: string;
+  voiceSource?: VoiceGenSource;
   text: string;
   voiceInstruct: string;
   refAudioPath: string;

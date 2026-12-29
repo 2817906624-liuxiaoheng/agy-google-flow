@@ -717,3 +717,102 @@ test("motion_script node compiles upstream subject + timeline beats into structu
   const idx3 = outText.indexOf("3s-6s: spins gracefully and waves | Camera: orbit right | Expression: cheerful smile");
   assert.ok(idx0 > 0 && idx3 > idx0, "Timeline beats must be sorted chronologically");
 });
+
+test("media node rejects empty or whitespace-only mediaPaths and video_gen frames mode blocks silent T2V fallback", async (t) => {
+  // 1. media node with empty mediaPaths throws INVALID_ARGUMENT
+  {
+    const { workflowStore, runner } = setupEnv(t);
+    const wfEmpty = workflowStore.saveWorkflow({
+      name: "Empty Media",
+      nodes: [
+        { id: "m1", type: "media", position: { x: 0, y: 0 }, data: { config: { mediaPaths: [], mode: "list" } } },
+      ],
+      edges: [],
+    });
+    const { run } = runner.startRun({ workflowId: wfEmpty.id });
+    const done = await runner.waitForRun(run.id, 5000);
+    assert.equal(done.run.status, "failed");
+    assert.equal(done.run.errorCode, "INVALID_ARGUMENT");
+    assert.match(done.run.error, /mediaPaths/);
+
+    const wfBlank = workflowStore.saveWorkflow({
+      name: "Whitespace Media",
+      nodes: [
+        { id: "m1", type: "media", position: { x: 0, y: 0 }, data: { config: { mediaPaths: ["   ", ""], mode: "single" } } },
+      ],
+      edges: [],
+    });
+    const { run: runBlank } = runner.startRun({ workflowId: wfBlank.id });
+    const doneBlank = await runner.waitForRun(runBlank.id, 5000);
+    assert.equal(doneBlank.run.status, "failed");
+    assert.equal(doneBlank.run.errorCode, "INVALID_ARGUMENT");
+    assert.match(doneBlank.run.error, /mediaPaths/);
+  }
+
+  // 2. video_gen (frames) with wired startFrame or endFrame outputting empty/null blocks job creation
+  {
+    const { dir, workflowStore, runner, calls } = setupEnv(t, {
+      executor: async ({ job }) => {
+        calls.push({ id: job.id, mode: job.mode, prompt: job.prompt });
+        if (job.mode === "image") {
+          return { outputPaths: [], mediaIds: [], creditsCost: 0 };
+        }
+        const outputsDir = path.join(dir, "outputs");
+        fs.mkdirSync(outputsDir, { recursive: true });
+        const vp = path.join(outputsDir, `vid_${job.id}.mp4`);
+        fs.writeFileSync(vp, Buffer.from("mp4"));
+        return { outputPaths: [vp], mediaIds: [`v_${job.id}`], creditsCost: 10 };
+      },
+    });
+    const validImg = path.join(dir, "valid_start.png");
+    fs.writeFileSync(validImg, "png");
+
+    // Wired startFrame empty -> fail without creating video job
+    const wfEmptyStart = workflowStore.saveWorkflow({
+      name: "VideoGen Empty StartFrame",
+      nodes: [
+        { id: "img", type: "image_gen", position: { x: 0, y: 0 }, data: { config: { prompt: "empty img" } } },
+        { id: "vid", type: "video_gen", position: { x: 240, y: 0 }, data: { config: { prompt: "animate it", videoMode: "frames" } } },
+      ],
+      edges: [
+        { id: "e1", source: "img", sourceHandle: "first", target: "vid", targetHandle: "startFrame" },
+      ],
+    });
+    const rStart = await runner.waitForRun(runner.startRun({ workflowId: wfEmptyStart.id }).run.id, 5000);
+    assert.equal(rStart.run.status, "failed");
+    assert.equal(rStart.run.errorCode, "INVALID_ARGUMENT");
+    assert.match(rStart.run.error, /startFrame|首帧/);
+    assert.equal(calls.filter((c) => c.mode === "video").length, 0);
+
+    // Wired endFrame empty -> fail without creating video job
+    const wfEmptyEnd = workflowStore.saveWorkflow({
+      name: "VideoGen Empty EndFrame",
+      nodes: [
+        { id: "m1", type: "media", position: { x: 0, y: 0 }, data: { config: { mediaPaths: [validImg], mode: "single" } } },
+        { id: "img_end", type: "image_gen", position: { x: 0, y: 120 }, data: { config: { prompt: "empty end" } } },
+        { id: "vid", type: "video_gen", position: { x: 260, y: 40 }, data: { config: { prompt: "morph", videoMode: "frames" } } },
+      ],
+      edges: [
+        { id: "e1", source: "m1", sourceHandle: "image", target: "vid", targetHandle: "startFrame" },
+        { id: "e2", source: "img_end", sourceHandle: "first", target: "vid", targetHandle: "endFrame" },
+      ],
+    });
+    const rEnd = await runner.waitForRun(runner.startRun({ workflowId: wfEmptyEnd.id }).run.id, 5000);
+    assert.equal(rEnd.run.status, "failed");
+    assert.equal(rEnd.run.errorCode, "INVALID_ARGUMENT");
+    assert.match(rEnd.run.error, /endFrame|尾帧/);
+    assert.equal(calls.filter((c) => c.mode === "video").length, 0);
+
+    // Unwired startFrame with prompt -> executes normally (T2V)
+    const wfT2v = workflowStore.saveWorkflow({
+      name: "VideoGen Unwired T2V",
+      nodes: [
+        { id: "vid", type: "video_gen", position: { x: 0, y: 0 }, data: { config: { prompt: "sunset ocean", videoMode: "frames" } } },
+      ],
+      edges: [],
+    });
+    const rT2v = await runner.waitForRun(runner.startRun({ workflowId: wfT2v.id }).run.id, 5000);
+    assert.equal(rT2v.run.status, "completed", rT2v.run.error);
+    assert.equal(calls.filter((c) => c.mode === "video").length, 1);
+  }
+});

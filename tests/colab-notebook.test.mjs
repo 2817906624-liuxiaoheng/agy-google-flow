@@ -2243,11 +2243,18 @@ test("voice_gen (Qwen3-TTS 1.7B VoiceDesign + Base Cloning) Cell 0/1/2/3 invaria
   assert.ok(handleVgMatch, "handle_voice_gen body missing");
   const handleVgSrc = handleVgMatch[0];
   const designReleaseIdx = handleVgSrc.indexOf("design_model = None");
-  const phaseBUnloadIdx = handleVgSrc.indexOf("unload_current_model()");
+  const phaseBUnloadIdx = handleVgSrc.indexOf("unload_current_model()", designReleaseIdx);
+  const customReleaseIdx = handleVgSrc.indexOf("custom_model = None");
+  const phase0UnloadIdx = handleVgSrc.indexOf("unload_current_model()");
+  assert.ok(
+    customReleaseIdx > 0 && phase0UnloadIdx > customReleaseIdx && phase0UnloadIdx < designReleaseIdx,
+    "handle_voice_gen must set custom_model = None after Phase 0 BEFORE calling unload_current_model()"
+  );
   assert.ok(
     designReleaseIdx > 0 && phaseBUnloadIdx > designReleaseIdx,
     "handle_voice_gen must set design_model = None after Phase A BEFORE calling unload_current_model() in Phase B"
   );
+  assert.ok(handleVgSrc.includes("base_model = None"), "handle_voice_gen must release base_model = None after Phase B");
   assert.match(
     handleVgSrc,
     /finally:\s*\n\s*shutil\.rmtree\(tmp_dir,\s*ignore_errors=True\)/,
@@ -2259,11 +2266,13 @@ test("voice_gen (Qwen3-TTS 1.7B VoiceDesign + Base Cloning) Cell 0/1/2/3 invaria
       cell3Src.includes('version="1.4.0"') &&
       cell3Src.includes("Qwen/Qwen3-TTS-12Hz-1.7B-VoiceDesign") &&
       cell3Src.includes("Qwen/Qwen3-TTS-12Hz-1.7B-Base") &&
+      cell3Src.includes("Qwen/Qwen3-TTS-12Hz-1.7B-CustomVoice") &&
+      cell3Src.includes("generate_custom_voice") &&
       cell3Src.includes("create_voice_clone_prompt") &&
       cell3Src.includes("generate_voice_clone") &&
       cell3Src.includes("generate_voice_design") &&
       cell3Src.includes("unload_current_model()"),
-    "Cell 3 must register handle_voice_gen, preserve FastAPI v1.4.0, enforce unload_current_model(), and support VoiceDesign + Base cloning"
+    "Cell 3 must register handle_voice_gen, preserve FastAPI v1.4.0, enforce unload_current_model(), and support CustomVoice + VoiceDesign + Base cloning"
   );
 
   // 4. Real Python AST-extracted tests for Cell 1 resolve_capabilities & Cell 2 filter_h3_requirements_lines
@@ -2335,12 +2344,14 @@ from typing import Any
 
 src = sys.stdin.read()
 tree = ast.parse(src)
-wanted_assigns = {"_QWEN_TTS_LANG_MAP", "_VOICE_GEN_MAX_SEED", "_DEFAULT_VOICE_DESIGN_INSTRUCT"}
+wanted_assigns = {"_QWEN_TTS_LANG_MAP", "_VOICE_GEN_MAX_SEED", "_DEFAULT_VOICE_DESIGN_INSTRUCT", "_QWEN_TTS_CUSTOM_SPEAKERS"}
 wanted_defs = {
     "JobCancelledError",
     "is_job_cancelled",
     "check_cancelled",
     "map_qwen_tts_language",
+    "_normalize_qwen_speaker",
+    "_resolve_voice_source",
     "resolve_voice_gen_seed",
     "format_srt_timestamp",
     "build_voice_gen_srt",
@@ -2361,6 +2372,7 @@ events = {
     "unloaded": 0,
     "loaded_repos": [],
     "loaded_dtypes": [],
+    "custom_calls": [],
     "design_calls": [],
     "clone_prompt_calls": [],
     "clone_gen_calls": [],
@@ -2415,6 +2427,33 @@ assert lang_fn("ko") == "Korean"
 assert lang_fn("auto") == "Auto"
 assert lang_fn("unknown_lang") == "Auto"
 assert lang_fn(None) == "Auto"
+
+# 5a-2. _normalize_qwen_speaker & _resolve_voice_source
+norm_spk = ns["_normalize_qwen_speaker"]
+assert norm_spk("") == ""
+assert norm_spk("  serena ") == "Serena"
+assert norm_spk("uncle_fu") == "Uncle_Fu"
+raised_spk = False
+try:
+    norm_spk("FakeSpeaker")
+except ValueError:
+    raised_spk = True
+assert raised_spk, "Unknown speaker must raise ValueError"
+
+res_src = ns["_resolve_voice_source"]
+assert res_src("auto", True, "Serena") == "clone"
+assert res_src("auto", False, "Serena") == "preset"
+assert res_src("auto", False, "") == "design"
+assert res_src("preset", False, "Vivian") == "preset"
+assert res_src("design", True, "Vivian") == "design"
+assert res_src("clone", True, "Vivian") == "clone"
+for bad_args in [("preset", False, ""), ("clone", False, "Serena"), ("invalid", False, "")]:
+    raised_src = False
+    try:
+        res_src(*bad_args)
+    except ValueError:
+        raised_src = True
+    assert raised_src, f"Expected ValueError for _resolve_voice_source{bad_args!r}"
 
 # 5b. resolve_voice_gen_seed
 seed_fn = ns["resolve_voice_gen_seed"]
@@ -2503,6 +2542,12 @@ if has_np:
             tone = 0.5 * _real_np.sin(2.0 * math.pi * 440.0 * t)
             pad = _real_np.zeros(int(sr * 0.2), dtype=_real_np.float32)
             return [_real_np.concatenate([pad, tone, pad])], sr
+        def generate_custom_voice(self, text, language, speaker, instruct=""):
+            events["custom_calls"].append((text, language, speaker, instruct))
+            sr = 24000
+            t = _real_np.linspace(0.0, 1.0, sr, dtype=_real_np.float32)
+            tone = 0.55 * _real_np.sin(2.0 * math.pi * 392.0 * t)
+            return [tone], sr
         def create_voice_clone_prompt(self, ref_audio, ref_text=None, x_vector_only_mode=False):
             events["clone_prompt_calls"].append((Path(ref_audio).name, ref_text, bool(x_vector_only_mode)))
             return {"ref": ref_audio, "xvec": bool(x_vector_only_mode)}
@@ -2641,6 +2686,129 @@ if has_np:
                 raised_cancel = True
             assert raised_cancel, "Cancelled job must raise JobCancelledError"
             assert not (out5 / "_tmp_voice").exists(), "tmp_dir must be cleaned up on cancellation"
+
+            # Case 6: Single preset (CustomVoice) loads 1.7B-CustomVoice & passes voiceInstruct verbatim (including empty string)
+            events["loaded_repos"].clear()
+            events["custom_calls"].clear()
+            events["design_calls"].clear()
+            events["clone_gen_calls"].clear()
+            ns["GPU_INFO"] = {"isT4": False, "vramTotalGb": 24.0}
+            out6 = td_p / "single_preset"
+            out6.mkdir()
+            res6 = ns["handle_voice_gen"](job, {
+                "mode": "single",
+                "text": "你好，我是预设声优。",
+                "language": "zh",
+                "voiceSource": "preset",
+                "speaker": "serena",
+                "voiceInstruct": "温柔而坚定的语气",
+                "seed": 101,
+            }, {"refAudio": ref_wav}, out6)
+            assert res6["primaryPath"].is_file()
+            assert events["loaded_repos"] == ["Qwen/Qwen3-TTS-12Hz-1.7B-CustomVoice"], f"Unexpected repos: {events['loaded_repos']}"
+            assert events["custom_calls"] == [("你好，我是预设声优。", "Chinese", "Serena", "温柔而坚定的语气")]
+            assert len(events["clone_gen_calls"]) == 0 and len(events["design_calls"]) == 0
+
+            # Empty voiceInstruct stays empty (never injects _DEFAULT_VOICE_DESIGN_INSTRUCT)
+            out6b = td_p / "single_preset_empty_inst"
+            out6b.mkdir()
+            ns["handle_voice_gen"](job, {
+                "mode": "single",
+                "text": "原声朗读。",
+                "language": "zh",
+                "voiceSource": "preset",
+                "speaker": "Vivian",
+                "voiceInstruct": "",
+                "seed": 102,
+            }, {}, out6b)
+            assert events["custom_calls"][-1] == ("原声朗读。", "Chinese", "Vivian", "")
+
+            # Case 7: Pure preset multi-character script loads ONLY 1.7B-CustomVoice once & preserves per-line instruct
+            events["loaded_repos"].clear()
+            events["custom_calls"].clear()
+            events["design_calls"].clear()
+            events["clone_prompt_calls"].clear()
+            events["clone_gen_calls"].clear()
+            ns["LOADED_MODEL_TAG"] = None
+            ns["LOADED_MODEL_REFS"].clear()
+            out7 = td_p / "script_pure_preset"
+            out7.mkdir()
+            res7 = ns["handle_voice_gen"](job, {
+                "mode": "script",
+                "clipDurationSec": 5.17,
+                "seed": 303,
+                "characters": [
+                    {"id": "c_s", "name": "小雪", "language": "zh", "voiceSource": "preset", "speaker": "Serena", "instruct": "角色默认语气"},
+                    {"id": "c_v", "name": "小青", "language": "zh", "voiceSource": "auto", "speaker": "Vivian", "instruct": ""},
+                ],
+                "lines": [
+                    {"clipIndex": 1, "offsetSec": 0.25, "character": "c_s", "text": "快看那边！", "instruct": "惊喜兴奋"},
+                    {"clipIndex": 1, "offsetSec": 2.00, "character": "c_v", "text": "真安静啊。", "instruct": ""},
+                    {"clipIndex": 2, "offsetSec": 0.30, "character": "c_s", "text": "走吧。", "instruct": ""},
+                ],
+            }, {}, out7)
+            assert res7["primaryPath"].is_file()
+            assert events["loaded_repos"] == ["Qwen/Qwen3-TTS-12Hz-1.7B-CustomVoice"], f"Pure preset must load only CustomVoice: {events['loaded_repos']}"
+            assert len(events["design_calls"]) == 0 and len(events["clone_gen_calls"]) == 0
+            assert events["custom_calls"] == [
+                ("快看那边！", "Chinese", "Serena", "惊喜兴奋"),
+                ("真安静啊。", "Chinese", "Vivian", ""),
+                ("走吧。", "Chinese", "Serena", "角色默认语气"),
+            ], f"Unexpected custom_calls: {events['custom_calls']}"
+            for item in events["custom_calls"]:
+                assert ns["_DEFAULT_VOICE_DESIGN_INSTRUCT"] not in item[3]
+            assert "小雪：快看那边！" in res7["outputMeta"]["subtitles"]
+            assert "小青：真安静啊。" in res7["outputMeta"]["subtitles"]
+
+            # Case 8: Mixed preset + design + clone multi-character script verifies 3-phase load/unload sequence & non-overlapping SRT
+            events["loaded_repos"].clear()
+            events["custom_calls"].clear()
+            events["design_calls"].clear()
+            events["clone_prompt_calls"].clear()
+            events["clone_gen_calls"].clear()
+            unloads_before_mix = events["unloaded"]
+            ns["LOADED_MODEL_TAG"] = None
+            ns["LOADED_MODEL_REFS"].clear()
+            events["progress"].clear()
+            out8 = td_p / "script_mixed_3phase"
+            out8.mkdir()
+            res8 = ns["handle_voice_gen"](job, {
+                "mode": "script",
+                "clipDurationSec": 5.17,
+                "seed": 404,
+                "characters": [
+                    {"id": "p1", "name": "预设女", "language": "zh", "voiceSource": "preset", "speaker": "Serena"},
+                    {"id": "d1", "name": "捏声男", "language": "zh", "voiceSource": "design", "instruct": "沉稳低音"},
+                    {"id": "k1", "name": "克隆反派", "language": "zh", "voiceSource": "clone", "refAudioField": "charRef_k1", "refText": "哼。"},
+                ],
+                "lines": [
+                    {"clipIndex": 1, "offsetSec": 0.25, "character": "p1", "text": "你终于来了。", "instruct": "冷静"},
+                    {"clipIndex": 1, "offsetSec": 2.00, "character": "d1", "text": "一直都在这里。"},
+                    {"clipIndex": 2, "offsetSec": 0.25, "character": "k1", "text": "游戏结束了。"},
+                    {"clipIndex": 2, "offsetSec": 2.00, "character": "d1", "text": "还没完呢！"},
+                ],
+            }, {"charRef_k1": villain_ref}, out8)
+            assert res8["primaryPath"].is_file()
+            mix_pcts = [p for p, _ in events["progress"]]
+            assert mix_pcts == sorted(mix_pcts), f"Mixed 3-phase progress must be monotonically non-decreasing: {events['progress']}"
+            assert events["loaded_repos"] == [
+                "Qwen/Qwen3-TTS-12Hz-1.7B-CustomVoice",
+                "Qwen/Qwen3-TTS-12Hz-1.7B-VoiceDesign",
+                "Qwen/Qwen3-TTS-12Hz-1.7B-Base",
+            ], f"Unexpected 3-phase model load sequence: {events['loaded_repos']}"
+            assert events["unloaded"] >= unloads_before_mix + 3
+            assert len(events["custom_calls"]) == 1
+            assert len(events["design_calls"]) == 1
+            assert len(events["clone_prompt_calls"]) == 2  # d1 anchor + k1 ref
+            assert len(events["clone_gen_calls"]) == 3  # d1 x2 + k1 x1
+            lt8 = res8["outputMeta"]["lineTimings"]
+            assert len(lt8) == 4
+            for i in range(1, len(lt8)):
+                assert lt8[i]["startSec"] >= lt8[i - 1]["endSec"] + 0.075, f"Overlap in mixed 3-phase output: {lt8}"
+            assert "预设女：你终于来了。" in res8["outputMeta"]["subtitles"]
+            assert "捏声男：一直都在这里。" in res8["outputMeta"]["subtitles"]
+            assert "克隆反派：游戏结束了。" in res8["outputMeta"]["subtitles"]
+            assert "捏声男：还没完呢！" in res8["outputMeta"]["subtitles"]
     finally:
         shutil.which = orig_which
         for k, v in saved_mods.items():
