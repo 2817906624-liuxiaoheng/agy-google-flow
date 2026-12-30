@@ -36,8 +36,10 @@ import { FlowJobRunner } from "../server/job-runner.mjs";
 import {
   DRAWER_ASSET_POLL_TIMEOUT_MS,
   DRAWER_MAX_REFRESHES,
+  DRAWER_PENDING_SPINNER_EXTRA_MS,
   DRAWER_REFRESH_AFTER_MS,
   DRAWER_STALE_REFRESH_AFTER_MS,
+  PROMPT_CHIP_BIND_TIMEOUT_MS,
   PROMPT_CHIP_SELECTOR,
   UPLOAD_RPC_WAIT_TIMEOUT_MS,
   bindPickedAssetToPrompt,
@@ -46,6 +48,7 @@ import {
   formatReferenceBindDiagnostic,
   identifyImagesFromGallery,
   inspectBatchExecuteSubmitCandidate,
+  isFlowUploadRpcUrl,
   pickUploadedAssetCandidate,
   pollUploadedAssetCandidate,
   resolveMediaUrlsFromDom,
@@ -1457,8 +1460,52 @@ test("flow-driver.mjs uses extracted.urls in onUploadResponse and includeUnloade
     src.includes("armUploadCapture()"),
     "uploadSingleFileViaTrigger must arm response listeners only right before submitting the file"
   );
-  assert.equal(DRAWER_ASSET_POLL_TIMEOUT_MS, 25000);
-  assert.equal(UPLOAD_RPC_WAIT_TIMEOUT_MS, 25000);
+  assert.equal(DRAWER_ASSET_POLL_TIMEOUT_MS, 60000);
+  assert.equal(DRAWER_PENDING_SPINNER_EXTRA_MS, 60000);
+  assert.equal(UPLOAD_RPC_WAIT_TIMEOUT_MS, 90000);
+  assert.equal(PROMPT_CHIP_BIND_TIMEOUT_MS, 10000);
+  assert.ok(
+    src.includes("pendingSpinnerExtraMs: DRAWER_PENDING_SPINNER_EXTRA_MS") &&
+      src.includes("getUploadState,"),
+    "uploadSingleFileViaTrigger must pass DRAWER_PENDING_SPINNER_EXTRA_MS and getUploadState into pollUploadedAssetCandidate"
+  );
+  assert.ok(
+    src.includes("timeout: PROMPT_CHIP_BIND_TIMEOUT_MS"),
+    "uploadSingleFileViaTrigger must use PROMPT_CHIP_BIND_TIMEOUT_MS for chip-bind waitForFunction"
+  );
+  const uploadFnIdx = src.indexOf("async function uploadSingleFileViaTrigger(");
+  const uploadFnSrc = uploadFnIdx >= 0 ? src.slice(uploadFnIdx) : src;
+  const earlyFailIdx = uploadFnSrc.indexOf("await throwIfUploadFailed({");
+  const sleep700Idx = uploadFnSrc.indexOf("await page.waitForTimeout(700);");
+  assert.ok(
+    earlyFailIdx > 0 && sleep700Idx > earlyFailIdx,
+    "uploadSingleFileViaTrigger must check uploadFailed immediately after parsing uploadRes before the 700ms sleep"
+  );
+  const pollCallIdx = uploadFnSrc.indexOf("const pollResult = await pollUploadedAssetCandidate(");
+  const postPollAbortIdx = uploadFnSrc.indexOf("assertNotAborted(signal);", pollCallIdx);
+  const postPollFailIdx = uploadFnSrc.indexOf(
+    "if (pollResult.uploadFailed || getUploadState().uploadFailed)",
+    pollCallIdx
+  );
+  assert.ok(
+    pollCallIdx > 0 && postPollAbortIdx > pollCallIdx && postPollFailIdx > postPollAbortIdx,
+    "uploadSingleFileViaTrigger must call assertNotAborted(signal) before checking pollResult.uploadFailed"
+  );
+  const chipWaitIdx = uploadFnSrc.indexOf("timeout: PROMPT_CHIP_BIND_TIMEOUT_MS");
+  const postChipFailIdx = uploadFnSrc.indexOf(
+    "await throwIfUploadFailed({ clearAttachments: afterChipCount > beforeChipCount });",
+    chipWaitIdx
+  );
+  assert.ok(
+    chipWaitIdx > 0 && postChipFailIdx > chipWaitIdx,
+    "uploadSingleFileViaTrigger must check uploadFailed after chip-bind waitForFunction"
+  );
+  assert.ok(
+    uploadFnSrc.includes("if (verifyState.uploadFailed)") &&
+      uploadFnSrc.includes("await throwIfUploadFailed({ clearAttachments: true });") &&
+      uploadFnSrc.includes("let requireMatchDeadlineExtended = initialVerifyState.requireUploadMatch;"),
+    "uploadSingleFileViaTrigger must guard verifyBoundPromptImages against uploadFailed and extend verifyDeadline when requireUploadMatch flips true"
+  );
 });
 
 test("pollUploadedAssetCandidate waits past 6s for 2K placeholder card src and strictly rejects historical assets", async () => {
@@ -1762,7 +1809,7 @@ test("snapshotDrawerAssetItems extracts img src, ignores empty-attr pageHref, an
 
 test("pollUploadedAssetCandidate triggers drawer refresh after refreshAfterMs to hydrate stuck 2K placeholders and respects maxRefreshes", async () => {
   assert.equal(DRAWER_REFRESH_AFTER_MS, 5000);
-  assert.equal(DRAWER_MAX_REFRESHES, 2);
+  assert.equal(DRAWER_MAX_REFRESHES, 5);
 
   const hist1 = {
     index: 1,
@@ -2571,4 +2618,424 @@ test("requireUploadMatch still rejects fresh non-matching URL when uploadedUrlKe
   });
   assert.equal(verified.ok, false);
   assert.equal(verified.reason, "upload_identity_mismatch");
+});
+
+test("pollUploadedAssetCandidate supports late RPC arrival via getUploadState", async () => {
+  const hist = {
+    index: 0,
+    isActive: true,
+    src: "https://flow.google.com/asb/hist-old",
+    normalizedKey: "https://flow.google.com/asb/hist-old",
+    mediaIds: ["11111111-1111-4111-8111-111111111111"],
+  };
+  const newMediaId = "55555555-5555-4555-8555-555555555555";
+  const newUpload = {
+    index: 0,
+    isActive: false,
+    src: "https://flow.google.com/asb/late-rpc-upload",
+    normalizedKey: "https://flow.google.com/asb/late-rpc-upload",
+    mediaIds: [newMediaId],
+  };
+
+  let virtualNow = 1000000;
+  let refreshed = false;
+  const refreshTimes = [];
+  const res = await pollUploadedAssetCandidate({
+    nowFn: () => virtualNow,
+    waitFn: async (ms) => {
+      virtualNow += ms;
+    },
+    timeoutMs: 25000,
+    pollIntervalMs: 1000,
+    refreshAfterMs: 5000,
+    staleRefreshAfterMs: 1200,
+    maxRefreshes: 5,
+    beforeAssetKeys: new Set([hist.normalizedKey]),
+    beforeActiveKeys: new Set([hist.normalizedKey]),
+    beforeFirstKey: hist.normalizedKey,
+    beforeDrawerCount: 1,
+    hasPreUploadSnapshot: true,
+    getUploadState: () =>
+      virtualNow - 1000000 >= 8000
+        ? {
+            uploadSucceeded: true,
+            uploadFailed: false,
+            requireUploadMatch: true,
+            uploadedMediaIds: new Set([newMediaId]),
+            uploadedUrlKeys: new Set(),
+          }
+        : {
+            uploadSucceeded: false,
+            uploadFailed: false,
+            requireUploadMatch: false,
+            uploadedMediaIds: new Set(),
+            uploadedUrlKeys: new Set(),
+          },
+    refreshDrawerFn: async () => {
+      refreshTimes.push(virtualNow - 1000000);
+      virtualNow += 200;
+      refreshed = true;
+    },
+    snapshotDrawer: async () => (refreshed ? [newUpload, { ...hist, index: 1 }] : [hist]),
+  });
+
+  assert.equal(res.uploadFailed, false);
+  assert.deepEqual(refreshTimes, [8000], "Refresh must unlock right away once late RPC succeeds past refresh wait");
+  assert.equal(res.picked?.matchReason, "upload_rpc");
+  assert.equal(res.picked?.normalizedKey, newUpload.normalizedKey);
+});
+
+test("pollUploadedAssetCandidate extends deadline dynamically only while pending placeholder is present", async () => {
+  const hist = {
+    index: 1,
+    isActive: true,
+    src: "https://lh3.googleusercontent.com/hist-static",
+    normalizedKey: "https://lh3.googleusercontent.com/hist-static",
+    mediaIds: ["11111111-1111-4111-8111-111111111111"],
+  };
+  const newMediaId = "66666666-6666-4666-8666-666666666666";
+  const hydrated = {
+    index: 0,
+    isActive: false,
+    src: `https://lh3.googleusercontent.com/slow-2k-${newMediaId}`,
+    normalizedKey: `https://lh3.googleusercontent.com/slow-2k-${newMediaId}`,
+    mediaIds: [newMediaId],
+    domSummary: "",
+  };
+
+  // 1. Pending placeholder (img+mat-spinner) stays until t=18000 (> base timeoutMs 10000, < max 25000)
+  {
+    let virtualNow = 2000000;
+    const res = await pollUploadedAssetCandidate({
+      nowFn: () => virtualNow,
+      waitFn: async (ms) => {
+        virtualNow += ms;
+      },
+      timeoutMs: 10000,
+      pendingSpinnerExtraMs: 15000,
+      pollIntervalMs: 1000,
+      beforeAssetKeys: new Set([hist.normalizedKey]),
+      beforeDrawerCount: 1,
+      beforeUnloadedCount: 0,
+      hasPreUploadSnapshot: true,
+      uploadSucceeded: true,
+      requireUploadMatch: true,
+      uploadedMediaIds: new Set([newMediaId]),
+      snapshotDrawer: async () =>
+        virtualNow - 2000000 >= 18000
+          ? [hydrated, hist]
+          : [
+              { index: 0, isActive: false, src: "", normalizedKey: "", mediaIds: [], domSummary: "img+mat-spinner" },
+              hist,
+            ],
+    });
+    assert.equal(res.picked?.matchReason, "upload_rpc");
+    assert.equal(virtualNow - 2000000, 18000);
+  }
+
+  // 2. NO pending placeholder (stale drawer): stops strictly at baseDeadline (10000ms)
+  {
+    let virtualNow = 3000000;
+    const res = await pollUploadedAssetCandidate({
+      nowFn: () => virtualNow,
+      waitFn: async (ms) => {
+        virtualNow += ms;
+      },
+      timeoutMs: 10000,
+      pendingSpinnerExtraMs: 15000,
+      pollIntervalMs: 1000,
+      beforeAssetKeys: new Set([hist.normalizedKey]),
+      beforeDrawerCount: 1,
+      beforeUnloadedCount: 0,
+      hasPreUploadSnapshot: true,
+      uploadSucceeded: true,
+      requireUploadMatch: true,
+      uploadedMediaIds: new Set([newMediaId]),
+      snapshotDrawer: async () => [{ ...hist, index: 0 }],
+    });
+    assert.equal(res.picked, null);
+    assert.equal(virtualNow - 3000000, 10000, "Must stop strictly at baseDeadline when no placeholder is pending");
+  }
+});
+
+test("pollUploadedAssetCandidate fails fast when getUploadState reports uploadFailed", async () => {
+  const hist = {
+    index: 0,
+    isActive: true,
+    src: "https://lh3.googleusercontent.com/hist-fail",
+    normalizedKey: "https://lh3.googleusercontent.com/hist-fail",
+    mediaIds: ["11111111-1111-4111-8111-111111111111"],
+  };
+  let virtualNow = 4000000;
+  let refreshCalls = 0;
+  const res = await pollUploadedAssetCandidate({
+    nowFn: () => virtualNow,
+    waitFn: async (ms) => {
+      virtualNow += ms;
+    },
+    timeoutMs: 60000,
+    pendingSpinnerExtraMs: 60000,
+    pollIntervalMs: 1000,
+    refreshAfterMs: 5000,
+    staleRefreshAfterMs: 1200,
+    maxRefreshes: 5,
+    beforeAssetKeys: new Set([hist.normalizedKey]),
+    beforeDrawerCount: 1,
+    hasPreUploadSnapshot: true,
+    getUploadState: () => ({
+      uploadSucceeded: false,
+      uploadFailed: virtualNow - 4000000 >= 3000,
+      requireUploadMatch: false,
+      uploadedMediaIds: new Set(),
+      uploadedUrlKeys: new Set(),
+    }),
+    refreshDrawerFn: async () => {
+      refreshCalls += 1;
+    },
+    snapshotDrawer: async () => [
+      { index: 0, isActive: false, src: "", normalizedKey: "", mediaIds: [], domSummary: "img+mat-spinner" },
+      { ...hist, index: 1 },
+    ],
+  });
+
+  assert.equal(res.uploadFailed, true);
+  assert.equal(res.picked, null);
+  assert.equal(refreshCalls, 0);
+  assert.equal(virtualNow - 4000000, 3000, "Must exit immediately once uploadFailed flips true");
+});
+
+test("pollUploadedAssetCandidate spaces multi-round refreshes progressively (5s, 10s, 15s, 15s, 15s) up to maxRefreshes=5", async () => {
+  const hist = {
+    index: 1,
+    isActive: true,
+    src: "https://lh3.googleusercontent.com/hist-prog",
+    normalizedKey: "https://lh3.googleusercontent.com/hist-prog",
+    mediaIds: ["11111111-1111-4111-8111-111111111111"],
+  };
+  let virtualNow = 5000000;
+  const refreshTimes = [];
+  const res = await pollUploadedAssetCandidate({
+    nowFn: () => virtualNow,
+    waitFn: async (ms) => {
+      virtualNow += ms;
+    },
+    timeoutMs: 90000,
+    pollIntervalMs: 1000,
+    refreshAfterMs: 5000,
+    maxRefreshes: 5,
+    beforeAssetKeys: new Set([hist.normalizedKey]),
+    beforeDrawerCount: 1,
+    beforeUnloadedCount: 0,
+    hasPreUploadSnapshot: true,
+    uploadSucceeded: true,
+    refreshDrawerFn: async () => {
+      refreshTimes.push(virtualNow - 5000000);
+    },
+    snapshotDrawer: async () => [
+      { index: 0, isActive: false, src: "", normalizedKey: "", mediaIds: [], domSummary: "img+mat-spinner" },
+      hist,
+    ],
+  });
+
+  assert.equal(res.picked, null);
+  assert.equal(res.refreshCount, 5);
+  assert.deepEqual(refreshTimes, [5000, 15000, 30000, 45000, 60000]);
+});
+
+test("pollUploadedAssetCandidate prioritizes uploadFailed over concurrent hasBoundChipFn=true", async () => {
+  let virtualNow = 6000000;
+  let failed = false;
+  const res = await pollUploadedAssetCandidate({
+    nowFn: () => virtualNow,
+    waitFn: async (ms) => {
+      virtualNow += ms;
+    },
+    timeoutMs: 10000,
+    pollIntervalMs: 1000,
+    hasBoundChipFn: async () => {
+      // Simulate upload failure flipping true on the exact same tick a chip appears
+      failed = true;
+      return true;
+    },
+    getUploadState: () => ({
+      uploadSucceeded: false,
+      uploadFailed: failed,
+      requireUploadMatch: false,
+      uploadedMediaIds: new Set(),
+      uploadedUrlKeys: new Set(),
+    }),
+    snapshotDrawer: async () => {
+      throw new Error("snapshotDrawer must not be called after uploadFailed");
+    },
+  });
+
+  assert.equal(res.uploadFailed, true);
+  assert.equal(res.boundEarly, false);
+  assert.equal(res.picked, null);
+});
+
+test("pollUploadedAssetCandidate re-snapshots drawer when requireUploadMatch flips true mid-snapshot", async () => {
+  const newMediaId = "77777777-7777-4777-8777-777777777777";
+  let liveRequireMatch = false;
+  const seenFlags = [];
+  const res = await pollUploadedAssetCandidate({
+    nowFn: () => 6100000,
+    waitFn: async () => {},
+    timeoutMs: 5000,
+    beforeAssetKeys: new Set(["https://flow.google.com/asb/old"]),
+    beforeDrawerCount: 1,
+    hasPreUploadSnapshot: true,
+    getUploadState: () => ({
+      uploadSucceeded: liveRequireMatch,
+      uploadFailed: false,
+      requireUploadMatch: liveRequireMatch,
+      uploadedMediaIds: liveRequireMatch ? new Set([newMediaId]) : new Set(),
+      uploadedUrlKeys: new Set(),
+    }),
+    snapshotDrawer: async (opts = {}) => {
+      seenFlags.push(opts.requireUploadMatch);
+      if (!liveRequireMatch) {
+        liveRequireMatch = true;
+        return [
+          {
+            index: 0,
+            isActive: false,
+            src: "https://flow.google.com/asb/unidentified-on-first-pass",
+            normalizedKey: "https://flow.google.com/asb/unidentified-on-first-pass",
+            mediaIds: [],
+          },
+        ];
+      }
+      return [
+        {
+          index: 0,
+          isActive: false,
+          src: "https://flow.google.com/asb/identified-on-resnapshot",
+          normalizedKey: "https://flow.google.com/asb/identified-on-resnapshot",
+          mediaIds: [newMediaId],
+        },
+      ];
+    },
+  });
+
+  assert.deepEqual(seenFlags, [false, true]);
+  assert.equal(res.picked?.matchReason, "upload_rpc");
+  assert.equal(res.picked?.normalizedKey, "https://flow.google.com/asb/identified-on-resnapshot");
+});
+
+test("pollUploadedAssetCandidate exits immediately if pending placeholder disappears past baseDeadline", async () => {
+  const hist = {
+    index: 0,
+    isActive: true,
+    src: "https://lh3.googleusercontent.com/hist-vanish",
+    normalizedKey: "https://lh3.googleusercontent.com/hist-vanish",
+    mediaIds: ["11111111-1111-4111-8111-111111111111"],
+  };
+  let virtualNow = 7000000;
+  const res = await pollUploadedAssetCandidate({
+    nowFn: () => virtualNow,
+    waitFn: async (ms) => {
+      virtualNow += ms;
+    },
+    timeoutMs: 10000,
+    pendingSpinnerExtraMs: 15000,
+    pollIntervalMs: 1000,
+    beforeAssetKeys: new Set([hist.normalizedKey]),
+    beforeDrawerCount: 1,
+    beforeUnloadedCount: 0,
+    hasPreUploadSnapshot: true,
+    uploadSucceeded: true,
+    requireUploadMatch: true,
+    uploadedMediaIds: new Set(["88888888-8888-4888-8888-888888888888"]),
+    snapshotDrawer: async () =>
+      virtualNow - 7000000 < 14000
+        ? [
+            { index: 0, isActive: false, src: "", normalizedKey: "", mediaIds: [], domSummary: "img+mat-spinner" },
+            { ...hist, index: 1 },
+          ]
+        : [hist],
+  });
+
+  assert.equal(res.picked, null);
+  assert.equal(
+    virtualNow - 7000000,
+    14000,
+    "Must exit immediately when placeholder disappears past baseDeadline instead of waiting until maxDeadline"
+  );
+});
+
+test("pollUploadedAssetCandidate spaces stale 1200ms refreshes progressively (1200, 3600, 7200, 10800, 14400)", async () => {
+  const hist = {
+    index: 0,
+    isActive: true,
+    src: "https://flow.google.com/asb/hist-stale-prog",
+    normalizedKey: "https://flow.google.com/asb/hist-stale-prog",
+    mediaIds: ["11111111-1111-4111-8111-111111111111"],
+  };
+  let virtualNow = 8000000;
+  const refreshTimes = [];
+  const res = await pollUploadedAssetCandidate({
+    nowFn: () => virtualNow,
+    waitFn: async (ms) => {
+      virtualNow += ms;
+    },
+    timeoutMs: 25000,
+    pollIntervalMs: 300,
+    staleRefreshAfterMs: 1200,
+    refreshAfterMs: 5000,
+    maxRefreshes: 5,
+    beforeAssetKeys: new Set([hist.normalizedKey]),
+    beforeDrawerCount: 1,
+    hasPreUploadSnapshot: true,
+    uploadSucceeded: true,
+    requireUploadMatch: true,
+    uploadedMediaIds: new Set(["99999999-9999-4999-8999-999999999999"]),
+    refreshDrawerFn: async () => {
+      refreshTimes.push(virtualNow - 8000000);
+    },
+    snapshotDrawer: async () => [hist],
+  });
+
+  assert.equal(res.picked, null);
+  assert.equal(res.refreshCount, 5);
+  assert.deepEqual(refreshTimes, [1200, 3600, 7200, 10800, 14400]);
+});
+
+test("isFlowUploadRpcUrl anchors upload endpoints to Flow/Google hosts and excludes telemetry/non-POST", () => {
+  const pageUrl = "https://flow.google.com/project/aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+  // Reject unrelated third-party upload, Google telemetry/log upload, and non-POST
+  assert.equal(isFlowUploadRpcUrl("https://analytics.example.com/v1/upload", pageUrl, "", "POST"), false);
+  assert.equal(isFlowUploadRpcUrl("https://google.com/log/upload", pageUrl, "", "POST"), false);
+  assert.equal(isFlowUploadRpcUrl("https://flow.google.com/telemetry/upload", pageUrl, "", "POST"), false);
+  assert.equal(isFlowUploadRpcUrl("https://flow.google.com/v1/upload", pageUrl, "", "GET"), false);
+  assert.equal(
+    isFlowUploadRpcUrl("https://flow.google.com/_/FlowUi/data/batchexecute?rpcids=UpteDb", pageUrl, "f.req=UpteDb", "POST"),
+    false
+  );
+
+  // Accept Flow batchexecute maseQ, uploadUserImage, Google/Labs hosts, and same-origin /upload
+  assert.equal(
+    isFlowUploadRpcUrl("https://flow.google.com/_/FlowUi/data/batchexecute?rpcids=maseQ", pageUrl, "", "POST"),
+    true
+  );
+  assert.equal(
+    isFlowUploadRpcUrl("https://flow.google.com/_/FlowUi/data/batchexecute", pageUrl, "f.req=maseQ", "POST"),
+    true
+  );
+  assert.equal(
+    isFlowUploadRpcUrl("https://labs.google/fx/api/uploadUserImage", pageUrl, "", "POST"),
+    true
+  );
+  assert.equal(
+    isFlowUploadRpcUrl("https://flow.google.com/fx/api/upload?alt=media", pageUrl, "", "POST"),
+    true
+  );
+  assert.equal(
+    isFlowUploadRpcUrl("https://custom-flow.internal/api/upload", "https://custom-flow.internal/project/1", "", "POST"),
+    true
+  );
+  assert.equal(
+    isFlowUploadRpcUrl("https://other.internal/api/upload", "https://custom-flow.internal/project/1", "", "POST"),
+    false
+  );
 });

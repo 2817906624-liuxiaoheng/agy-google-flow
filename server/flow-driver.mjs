@@ -20,14 +20,16 @@ const AUXILIARY_RPCS = new Set(["nzlxg", "UpteDb", "HTrJv", "jwpduf", "as29s", "
 const VIDEO_POLL_INTERVAL_MS = 5000;
 const VIDEO_POLL_TIMEOUT_MS = 10 * 60 * 1000;
 const IMAGE_SUBMIT_DOM_POLL_INTERVAL_MS = 3000;
-export const UPLOAD_RPC_WAIT_TIMEOUT_MS = 25000;
+export const UPLOAD_RPC_WAIT_TIMEOUT_MS = 90000;
 export const UPLOAD_RPC_GRACE_AFTER_UI_MS = 2500;
-export const DRAWER_ASSET_POLL_TIMEOUT_MS = 25000;
+export const DRAWER_ASSET_POLL_TIMEOUT_MS = 60000;
+export const DRAWER_PENDING_SPINNER_EXTRA_MS = 60000;
 export const DRAWER_ASSET_POLL_INTERVAL_MS = 300;
 export const DRAWER_DEDUP_FALLBACK_WAIT_MS = 2500;
 export const DRAWER_REFRESH_AFTER_MS = 5000;
 export const DRAWER_STALE_REFRESH_AFTER_MS = 1200;
-export const DRAWER_MAX_REFRESHES = 2;
+export const DRAWER_MAX_REFRESHES = 5;
+export const PROMPT_CHIP_BIND_TIMEOUT_MS = 10000;
 export const PROMPT_VERIFY_POLL_TIMEOUT_MS = 2500;
 export const PROMPT_VERIFY_POLL_INTERVAL_MS = 250;
 
@@ -1268,11 +1270,46 @@ export async function snapshotDrawerAssetItems(page) {
   });
 }
 
+const UPLOAD_HOST_RE = /(?:^|\.)(?:google\.com|googleusercontent\.com|labs\.google)$/i;
+const UPLOAD_TELEMETRY_PATH_RE = /\/(?:log|telemetry|analytics|beacon|metrics|csp)(?:[/?#_-]|$)/i;
+
+export function isFlowUploadRpcUrl(url, pageUrl = "", postData = "", method = "POST") {
+  if (String(method || "").toUpperCase() !== "POST") return false;
+  const rawUrl = String(url || "");
+  if (!rawUrl) return false;
+  const rawPost = String(postData || "");
+  if (rawUrl.includes("uploadUserImage")) return true;
+  if (
+    rawUrl.includes("batchexecute") &&
+    (rawUrl.includes("maseQ") || rawPost.includes("maseQ"))
+  ) {
+    return true;
+  }
+  try {
+    const parsed = new URL(rawUrl);
+    if (!/\/upload(?:[/?#]|$)/i.test(parsed.pathname)) return false;
+    if (UPLOAD_TELEMETRY_PATH_RE.test(parsed.pathname)) return false;
+    const host = parsed.hostname.toLowerCase();
+    let sameOrigin = false;
+    if (pageUrl) {
+      try {
+        sameOrigin = new URL(pageUrl).origin === parsed.origin;
+      } catch {
+        sameOrigin = false;
+      }
+    }
+    return sameOrigin || UPLOAD_HOST_RE.test(host);
+  } catch {
+    return false;
+  }
+}
+
 export async function pollUploadedAssetCandidate({
   snapshotDrawer,
   waitFn = async (ms) => new Promise((r) => setTimeout(r, ms)),
   nowFn = () => Date.now(),
   timeoutMs = DRAWER_ASSET_POLL_TIMEOUT_MS,
+  pendingSpinnerExtraMs = 0,
   pollIntervalMs = DRAWER_ASSET_POLL_INTERVAL_MS,
   dedupFallbackAfterMs = DRAWER_DEDUP_FALLBACK_WAIT_MS,
   refreshDrawerFn = null,
@@ -1280,6 +1317,7 @@ export async function pollUploadedAssetCandidate({
   staleRefreshAfterMs = DRAWER_STALE_REFRESH_AFTER_MS,
   maxRefreshes = DRAWER_MAX_REFRESHES,
   hasBoundChipFn = null,
+  getUploadState = null,
   signal = null,
   beforeAssetKeys = null,
   beforeActiveKeys = null,
@@ -1311,7 +1349,12 @@ export async function pollUploadedAssetCandidate({
       : DRAWER_STALE_REFRESH_AFTER_MS;
 
   const pollStart = nowFn();
-  const deadline = pollStart + Math.max(0, timeoutMs);
+  const baseDeadline = pollStart + Math.max(0, timeoutMs);
+  const extraSpinnerMs =
+    Number.isFinite(pendingSpinnerExtraMs) && pendingSpinnerExtraMs > 0
+      ? pendingSpinnerExtraMs
+      : 0;
+  const maxDeadline = baseDeadline + extraSpinnerMs;
   let lastRefreshAt = pollStart;
   let refreshCount = 0;
   let lastDrawerCount = 0;
@@ -1321,10 +1364,60 @@ export async function pollUploadedAssetCandidate({
   let polls = 0;
   let picked = null;
   let boundEarly = false;
+  let uploadFailed = false;
+
+  const resolveUploadState = () => {
+    if (typeof getUploadState === "function") {
+      const live = getUploadState() || {};
+      return {
+        curUploadSucceeded:
+          live.uploadSucceeded !== undefined ? Boolean(live.uploadSucceeded) : uploadSucceeded,
+        curUploadFailed: live.uploadFailed === true,
+        curRequireUploadMatch:
+          live.requireUploadMatch !== undefined
+            ? Boolean(live.requireUploadMatch)
+            : requireUploadMatch,
+        curUploadedMediaIds:
+          live.uploadedMediaIds !== undefined ? live.uploadedMediaIds : uploadedMediaIds,
+        curUploadedUrlKeys:
+          live.uploadedUrlKeys !== undefined ? live.uploadedUrlKeys : uploadedUrlKeys,
+      };
+    }
+    return {
+      curUploadSucceeded: uploadSucceeded,
+      curUploadFailed: false,
+      curRequireUploadMatch: requireUploadMatch,
+      curUploadedMediaIds: uploadedMediaIds,
+      curUploadedUrlKeys: uploadedUrlKeys,
+    };
+  };
 
   while (!signal?.aborted) {
+    let {
+      curUploadSucceeded,
+      curUploadFailed,
+      curRequireUploadMatch,
+      curUploadedMediaIds,
+      curUploadedUrlKeys,
+    } = resolveUploadState();
+    if (curUploadFailed) {
+      uploadFailed = true;
+      break;
+    }
+
     if (typeof hasBoundChipFn === "function") {
       const alreadyBound = await Promise.resolve(hasBoundChipFn()).catch(() => false);
+      ({
+        curUploadSucceeded,
+        curUploadFailed,
+        curRequireUploadMatch,
+        curUploadedMediaIds,
+        curUploadedUrlKeys,
+      } = resolveUploadState());
+      if (curUploadFailed) {
+        uploadFailed = true;
+        break;
+      }
       if (alreadyBound) {
         boundEarly = true;
         break;
@@ -1332,7 +1425,34 @@ export async function pollUploadedAssetCandidate({
     }
 
     polls += 1;
-    const drawerItems = (await snapshotDrawer()) || [];
+    const prevRequireUploadMatch = curRequireUploadMatch;
+    let drawerItems = (await snapshotDrawer({ requireUploadMatch: curRequireUploadMatch })) || [];
+    ({
+      curUploadSucceeded,
+      curUploadFailed,
+      curRequireUploadMatch,
+      curUploadedMediaIds,
+      curUploadedUrlKeys,
+    } = resolveUploadState());
+    if (curUploadFailed) {
+      uploadFailed = true;
+      break;
+    }
+    if (!prevRequireUploadMatch && curRequireUploadMatch) {
+      drawerItems = (await snapshotDrawer({ requireUploadMatch: curRequireUploadMatch })) || [];
+      ({
+        curUploadSucceeded,
+        curUploadFailed,
+        curRequireUploadMatch,
+        curUploadedMediaIds,
+        curUploadedUrlKeys,
+      } = resolveUploadState());
+      if (curUploadFailed) {
+        uploadFailed = true;
+        break;
+      }
+    }
+
     lastDrawerCount = drawerItems.length;
     const unloadedItems = drawerItems.filter(
       (item) => !String(item?.normalizedKey || item?.src || "").trim()
@@ -1354,23 +1474,25 @@ export async function pollUploadedAssetCandidate({
       beforeDrawerCount: baselineDrawerCount,
       beforeUnloadedCount: baselineUnloadedCount,
       hasPreUploadSnapshot,
-      uploadSucceeded,
+      uploadSucceeded: curUploadSucceeded,
       allowDedupFallback: false,
-      requireUploadMatch,
-      uploadedMediaIds,
-      uploadedUrlKeys,
+      requireUploadMatch: curRequireUploadMatch,
+      uploadedMediaIds: curUploadedMediaIds,
+      uploadedUrlKeys: curUploadedUrlKeys,
     });
     if (picked) break;
 
     const hasPendingPlaceholder =
       lastPendingPlaceholderCount > baselineUnloadedCount ||
       (hasPreUploadSnapshot && drawerItems.length > baselineDrawerCount);
+    const effectiveDeadline = hasPendingPlaceholder ? maxDeadline : baseDeadline;
 
     const now = nowFn();
     const elapsedMs = now - pollStart;
     const neededRefreshWaitMs = hasPendingPlaceholder
       ? effectiveRefreshAfterMs
       : effectiveStaleRefreshAfterMs;
+    const refreshWaitMs = neededRefreshWaitMs * Math.min(refreshCount + 1, 3);
 
     // Google Flow frontend quirks:
     // 1. Uploading a 2K image while the drawer stays open can leave the new button.asset-item
@@ -1379,12 +1501,12 @@ export async function pollUploadedAssetCandidate({
     //    uploaded media ID until closed & reopened.
     // Refresh the drawer without overwriting pre-upload baselines.
     if (
-      (hasPendingPlaceholder || requireUploadMatch) &&
-      uploadSucceeded &&
+      (hasPendingPlaceholder || curRequireUploadMatch) &&
+      curUploadSucceeded &&
       typeof refreshDrawerFn === "function" &&
       refreshCount < effectiveMaxRefreshes &&
-      now - lastRefreshAt >= neededRefreshWaitMs &&
-      now < deadline
+      now - lastRefreshAt >= refreshWaitMs &&
+      now < effectiveDeadline
     ) {
       refreshCount += 1;
       try {
@@ -1406,9 +1528,9 @@ export async function pollUploadedAssetCandidate({
     }
 
     if (
-      !requireUploadMatch &&
+      !curRequireUploadMatch &&
       !hasPendingPlaceholder &&
-      uploadSucceeded &&
+      curUploadSucceeded &&
       hasPreUploadSnapshot &&
       beforeSet.size > 0 &&
       drawerItems.length === baselineDrawerCount &&
@@ -1421,23 +1543,24 @@ export async function pollUploadedAssetCandidate({
         beforeDrawerCount: baselineDrawerCount,
         beforeUnloadedCount: baselineUnloadedCount,
         hasPreUploadSnapshot,
-        uploadSucceeded,
+        uploadSucceeded: curUploadSucceeded,
         allowDedupFallback: true,
-        requireUploadMatch,
-        uploadedMediaIds,
-        uploadedUrlKeys,
+        requireUploadMatch: curRequireUploadMatch,
+        uploadedMediaIds: curUploadedMediaIds,
+        uploadedUrlKeys: curUploadedUrlKeys,
       });
       if (picked) break;
     }
 
-    if (nowFn() >= deadline) break;
-    const remainingMs = deadline - nowFn();
+    if (nowFn() >= effectiveDeadline) break;
+    const remainingMs = effectiveDeadline - nowFn();
     await waitFn(Math.min(pollIntervalMs, Math.max(0, remainingMs)));
   }
 
   return {
     picked,
     boundEarly,
+    uploadFailed,
     lastDrawerCount,
     lastLoadedCount,
     lastPendingPlaceholderCount,
@@ -1652,9 +1775,64 @@ async function uploadSingleFileViaTrigger(
   let bindResult = null;
   const uploadedMediaIds = new Set();
   const uploadedUrlKeys = new Set();
+  const confirmedUploadIds = new Set();
+  const confirmedUploadUrls = new Set();
   const rpcUrlToMediaIds = new Map();
   let uploadCaptureArmed = false;
   let uploadRpcPromise = Promise.resolve(null);
+  let uploadRes = null;
+  let uploadRpcSeq = 0;
+  let lastUploadRpcErrorSeq = 0;
+  let lastUploadRpcOkSeq = 0;
+  const uploadResSeqMap = new WeakMap();
+  let uploadRpcHasError = false;
+  let lateUploadRpcOk = false;
+  let lateUploadRpcError = false;
+  let lateUploadHttpStatus = 0;
+
+  const isExplicitUploadPath = (rawUrl) => {
+    const u = String(rawUrl || "");
+    if (u.includes("uploadUserImage")) return true;
+    try {
+      return /\/upload(?:[/?#]|$)/i.test(new URL(u).pathname);
+    } catch {
+      return false;
+    }
+  };
+
+  const getUploadState = () => {
+    const uploadFailed = Boolean(uploadRpcHasError || lateUploadRpcError);
+    const uploadSucceeded =
+      !uploadFailed &&
+      (lateUploadRpcOk || uploadedMediaIds.size > 0 || uploadedUrlKeys.size > 0);
+    const requireUploadMatch =
+      Boolean(verifyImageIdentity) &&
+      (confirmedUploadIds.size > 0 || confirmedUploadUrls.size > 0);
+    return {
+      uploadSucceeded,
+      uploadFailed,
+      uploadHttpStatus:
+        lateUploadHttpStatus || (uploadRes && !uploadRes.ok() ? uploadRes.status() : 0),
+      requireUploadMatch,
+      uploadedMediaIds: requireUploadMatch ? confirmedUploadIds : uploadedMediaIds,
+      uploadedUrlKeys: requireUploadMatch ? confirmedUploadUrls : uploadedUrlKeys,
+    };
+  };
+
+  const throwIfUploadFailed = async ({ force = false, clearAttachments = false } = {}) => {
+    const failedState = getUploadState();
+    if (!force && !failedState.uploadFailed) return;
+    if (clearAttachments) {
+      await clearStalePromptAttachments(page);
+    }
+    const statusDetail = failedState.uploadHttpStatus
+      ? `HTTP ${failedState.uploadHttpStatus}`
+      : "RPC 返回错误";
+    throw new FlowBrowserError(
+      "REFERENCE_ERROR",
+      `参考图上传失败 (${statusDetail})，已中止提交: ${path.basename(filePath)}`
+    );
+  };
 
   const recordRpcUrlMediaId = (urlKey, mediaId) => {
     const key = String(urlKey || "").trim();
@@ -1668,22 +1846,24 @@ async function uploadSingleFileViaTrigger(
     bucket.add(id);
   };
 
-  const isUploadRpcResponse = (res) => {
-    if (res.request().method() !== "POST") return false;
-    const url = res.url();
-    const postData = res.request().postData() || "";
-    if (url.includes("uploadUserImage") || /\/upload(?:[/?#]|$)/i.test(url)) {
-      return true;
-    }
-    return (
-      url.includes("batchexecute") &&
-      (url.includes("maseQ") || postData.includes("maseQ"))
-    );
-  };
+  const isUploadRpcResponse = (res) =>
+    isFlowUploadRpcUrl(res.url(), page.url(), res.request().postData() || "", res.request().method());
 
   const onAnyUploadResponse = async (res) => {
     try {
-      if (!res.ok()) return;
+      const isMatchedUploadRpc = isUploadRpcResponse(res);
+      const attemptSeq = isMatchedUploadRpc ? ++uploadRpcSeq : 0;
+      if (isMatchedUploadRpc) {
+        uploadResSeqMap.set(res, attemptSeq);
+      }
+      if (!res.ok()) {
+        if (isMatchedUploadRpc && attemptSeq >= lastUploadRpcOkSeq) {
+          lastUploadRpcErrorSeq = attemptSeq;
+          lateUploadRpcError = true;
+          lateUploadHttpStatus = res.status();
+        }
+        return;
+      }
       if (res.request().method() !== "POST") return;
       const url = res.url();
       if (!url.includes("batchexecute") && !url.includes("upload")) return;
@@ -1703,6 +1883,39 @@ async function uploadSingleFileViaTrigger(
           parsedBatch.frames.every((f) => f.rpcId && AUXILIARY_RPCS.has(f.rpcId))
         ) {
           return;
+        }
+      }
+
+      if (isMatchedUploadRpc) {
+        if (parsedBatch && getBatchExecuteRpcError(parsedBatch, "maseQ")) {
+          if (attemptSeq >= lastUploadRpcOkSeq) {
+            lastUploadRpcErrorSeq = attemptSeq;
+            lateUploadRpcError = true;
+          }
+          return;
+        }
+        const confirmed = extractConfirmedUploadIdentity(text, {
+          url,
+          projectId,
+        });
+        for (const id of confirmed.mediaIds) {
+          uploadedMediaIds.add(id);
+          if (verifyImageIdentity) confirmedUploadIds.add(id);
+        }
+        for (const norm of confirmed.urlKeys) {
+          uploadedUrlKeys.add(norm);
+          if (verifyImageIdentity) confirmedUploadUrls.add(norm);
+        }
+        const hasConfirmedIdentity = confirmed.mediaIds.size > 0 || confirmed.urlKeys.size > 0;
+        if (
+          (hasConfirmedIdentity || isExplicitUploadPath(url)) &&
+          attemptSeq >= lastUploadRpcErrorSeq
+        ) {
+          lastUploadRpcOkSeq = attemptSeq;
+          lateUploadRpcError = false;
+          lateUploadHttpStatus = 0;
+          uploadRpcHasError = false;
+          lateUploadRpcOk = true;
         }
       }
 
@@ -1804,7 +2017,7 @@ async function uploadSingleFileViaTrigger(
 
       if (await waitVisible(uploadMenuBtn, 2000)) {
         const [chooser] = await Promise.all([
-          page.waitForEvent("filechooser", { timeout: 5000 }).catch(() => null),
+          page.waitForEvent("filechooser", { timeout: 8000 }).catch(() => null),
           uploadMenuBtn.click({ timeout: 2500 }).catch(() => {}),
         ]);
         if (chooser) {
@@ -1849,8 +2062,7 @@ async function uploadSingleFileViaTrigger(
 
     // Race uploadRpcPromise against verified drawer/chip changes so a rotated RPC ID never stalls.
     // When verifyImageIdentity is active, grant a short grace window after UI changes so the
-    // maseQ upload response can settle and supply confirmed media IDs without stalling 25s if rotated.
-    let uploadRes = null;
+    // maseQ upload response can settle and supply confirmed media IDs without stalling 90s if rotated.
     let rpcSettled = false;
     uploadRpcPromise.then((res) => {
       uploadRes = res;
@@ -1917,65 +2129,75 @@ async function uploadSingleFileViaTrigger(
         `参考图上传 RPC 返回 HTTP ${uploadRes.status()}`
       );
     }
-    let confirmedUploadIds = new Set();
-    let confirmedUploadUrls = new Set();
-    let uploadRpcHasError = false;
     if (uploadRes) {
+      const uploadResSeq = uploadResSeqMap.get(uploadRes) || ++uploadRpcSeq;
       const uploadText = await uploadRes.text().catch(() => "");
       if (uploadText) {
         const uploadUrl = uploadRes.url();
         const isBatchUpload = uploadUrl.includes("batchexecute");
+        let thisUploadHasError = false;
         if (isBatchUpload) {
           const parsedUpload = parseBatchExecuteResponse(uploadText);
           if (getBatchExecuteRpcError(parsedUpload, "maseQ")) {
-            uploadRpcHasError = true;
+            if (uploadResSeq >= lastUploadRpcOkSeq) {
+              lastUploadRpcErrorSeq = uploadResSeq;
+              uploadRpcHasError = true;
+              lateUploadRpcError = true;
+            }
+            thisUploadHasError = true;
           }
         }
-        const confirmed = extractConfirmedUploadIdentity(uploadText, {
-          url: uploadUrl,
-          projectId,
-        });
-        for (const id of confirmed.mediaIds) {
-          uploadedMediaIds.add(id);
-        }
-        for (const norm of confirmed.urlKeys) {
-          uploadedUrlKeys.add(norm);
-        }
-        for (const [mappedUrl, mappedId] of extractMediaIdMapFromBatchExecute(
-          uploadText,
-          projectId
-        )) {
-          recordRpcUrlMediaId(mappedUrl, mappedId);
-        }
-        if (!isBatchUpload) {
-          for (const uid of extractNormalizedUuids(uploadText, projectId)) {
-            uploadedMediaIds.add(uid);
+        if (!thisUploadHasError) {
+          const confirmed = extractConfirmedUploadIdentity(uploadText, {
+            url: uploadUrl,
+            projectId,
+          });
+          for (const id of confirmed.mediaIds) {
+            uploadedMediaIds.add(id);
+            if (verifyImageIdentity) confirmedUploadIds.add(id);
           }
-        }
-        if (verifyImageIdentity && !uploadRpcHasError) {
-          confirmedUploadIds = confirmed.mediaIds;
-          confirmedUploadUrls = confirmed.urlKeys;
+          for (const norm of confirmed.urlKeys) {
+            uploadedUrlKeys.add(norm);
+            if (verifyImageIdentity) confirmedUploadUrls.add(norm);
+          }
+          for (const [mappedUrl, mappedId] of extractMediaIdMapFromBatchExecute(
+            uploadText,
+            projectId
+          )) {
+            recordRpcUrlMediaId(mappedUrl, mappedId);
+          }
+          if (!isBatchUpload) {
+            for (const uid of extractNormalizedUuids(uploadText, projectId)) {
+              uploadedMediaIds.add(uid);
+            }
+          }
+          const hasConfirmedIdentity = confirmed.mediaIds.size > 0 || confirmed.urlKeys.size > 0;
+          if (
+            (hasConfirmedIdentity || isExplicitUploadPath(uploadUrl)) &&
+            uploadResSeq >= lastUploadRpcErrorSeq
+          ) {
+            lastUploadRpcOkSeq = uploadResSeq;
+            lateUploadRpcError = false;
+            lateUploadHttpStatus = 0;
+            uploadRpcHasError = false;
+            lateUploadRpcOk = true;
+          }
         }
       }
     }
 
-    const uploadSucceeded =
-      (Boolean(uploadRes && uploadRes.ok()) && !uploadRpcHasError) ||
-      uploadedMediaIds.size > 0 ||
-      uploadedUrlKeys.size > 0;
+    assertNotAborted(signal);
+    await throwIfUploadFailed({
+      clearAttachments: (await chipLocator.count().catch(() => 0)) > beforeChipCount,
+    });
 
-    // A highlighted drawer item may belong to the previous generation.
-    const requireUploadMatch =
-      Boolean(verifyImageIdentity) &&
-      (confirmedUploadIds.size > 0 || confirmedUploadUrls.size > 0);
-    const uploadIdentity = {
-      requireUploadMatch,
-      uploadedMediaIds: requireUploadMatch ? confirmedUploadIds : uploadedMediaIds,
-      uploadedUrlKeys: requireUploadMatch ? confirmedUploadUrls : uploadedUrlKeys,
-    };
-    const snapshotDrawerWithIdentity = async () => {
+    const snapshotDrawerWithIdentity = async ({ requireUploadMatch: overrideRequireMatch } = {}) => {
       const drawerSnapshot = await snapshotDrawerAssetItems(page);
-      return requireUploadMatch
+      const shouldIdentify =
+        overrideRequireMatch !== undefined
+          ? Boolean(overrideRequireMatch)
+          : getUploadState().requireUploadMatch;
+      return shouldIdentify
         ? identifyImagesFromGallery(page, drawerSnapshot, rpcUrlToMediaIds)
         : drawerSnapshot;
     };
@@ -2000,6 +2222,7 @@ async function uploadSingleFileViaTrigger(
                 await page.waitForTimeout(300);
                 if (signal?.aborted) return;
                 const afterScroll = await snapshotDrawerWithIdentity();
+                const curState = getUploadState();
                 const scrollPicked = pickUploadedAssetCandidate(afterScroll, {
                   beforeAssetKeys,
                   beforeActiveKeys,
@@ -2007,9 +2230,11 @@ async function uploadSingleFileViaTrigger(
                   beforeDrawerCount,
                   beforeUnloadedCount,
                   hasPreUploadSnapshot,
-                  uploadSucceeded,
+                  uploadSucceeded: curState.uploadSucceeded,
                   allowDedupFallback: false,
-                  ...uploadIdentity,
+                  requireUploadMatch: curState.requireUploadMatch,
+                  uploadedMediaIds: curState.uploadedMediaIds,
+                  uploadedUrlKeys: curState.uploadedUrlKeys,
                 });
                 if (
                   scrollPicked &&
@@ -2091,13 +2316,14 @@ async function uploadSingleFileViaTrigger(
           }
         : null;
 
-      // Poll for the newly uploaded item in the drawer (waiting up to 25s for 2K CDN thumbnails)
-      // and match strictly via pickUploadedAssetCandidate.
+      // Poll for the newly uploaded item in the drawer (waiting up to 60s, plus up to 60s extra
+      // while a pending placeholder/spinner is visible) and match strictly via pickUploadedAssetCandidate.
       // Never blindly click stale `.asset-item-active` or pre-selected `Add to prompt` BEFORE selecting `picked`!
       const pollResult = await pollUploadedAssetCandidate({
         snapshotDrawer: snapshotDrawerWithIdentity,
         waitFn: (ms) => page.waitForTimeout(ms),
         timeoutMs: DRAWER_ASSET_POLL_TIMEOUT_MS,
+        pendingSpinnerExtraMs: DRAWER_PENDING_SPINNER_EXTRA_MS,
         pollIntervalMs: DRAWER_ASSET_POLL_INTERVAL_MS,
         dedupFallbackAfterMs: DRAWER_DEDUP_FALLBACK_WAIT_MS,
         refreshDrawerFn,
@@ -2105,6 +2331,7 @@ async function uploadSingleFileViaTrigger(
         staleRefreshAfterMs: DRAWER_STALE_REFRESH_AFTER_MS,
         maxRefreshes: DRAWER_MAX_REFRESHES,
         hasBoundChipFn,
+        getUploadState,
         signal,
         beforeAssetKeys,
         beforeActiveKeys,
@@ -2112,9 +2339,14 @@ async function uploadSingleFileViaTrigger(
         beforeDrawerCount,
         beforeUnloadedCount,
         hasPreUploadSnapshot,
-        uploadSucceeded,
-        ...uploadIdentity,
       });
+      assertNotAborted(signal);
+      if (pollResult.uploadFailed || getUploadState().uploadFailed) {
+        await throwIfUploadFailed({
+          force: true,
+          clearAttachments: (await chipLocator.count().catch(() => 0)) > beforeChipCount,
+        });
+      }
       lastDrawerCount = pollResult.lastDrawerCount;
       lastUnloadedCount = pollResult.lastPendingPlaceholderCount;
       lastUnloadedSummaries = pollResult.lastUnloadedSummaries || [];
@@ -2133,20 +2365,22 @@ async function uploadSingleFileViaTrigger(
       .waitForFunction(
         ({ selector, prevCount }) => document.querySelectorAll(selector).length > prevCount,
         { selector: PROMPT_CHIP_SELECTOR, prevCount: beforeChipCount },
-        { timeout: 6000 }
+        { timeout: PROMPT_CHIP_BIND_TIMEOUT_MS }
       )
       .then(() => true)
       .catch(() => false);
 
     assertNotAborted(signal);
     const afterChipCount = await chipLocator.count().catch(() => 0);
+    await throwIfUploadFailed({ clearAttachments: afterChipCount > beforeChipCount });
     if (!bound && afterChipCount <= beforeChipCount) {
       const afterEmptyChipCount = await emptyChipLocator.count().catch(() => 0);
+      const diagUploadState = getUploadState();
       const diag = formatReferenceBindDiagnostic({
         lastDrawerCount,
         beforeAssetCount: beforeAssetKeys.size,
-        rpcIdCount: uploadIdentity.uploadedMediaIds.size,
-        rpcUrlCount: uploadIdentity.uploadedUrlKeys.size,
+        rpcIdCount: diagUploadState.uploadedMediaIds.size,
+        rpcUrlCount: diagUploadState.uploadedUrlKeys.size,
         picked,
         beforeChipCount,
         afterChipCount,
@@ -2166,17 +2400,29 @@ async function uploadSingleFileViaTrigger(
     // and is NOT a stale historical drawer asset.
     // Under requireUploadMatch, allow a brief bounded poll for chip <img> / gallery data-media-id
     // hydration while failing fast whenever a confirmed historical asset is detected.
-    const verifyDeadline = requireUploadMatch
+    const initialVerifyState = getUploadState();
+    let verifyDeadline = initialVerifyState.requireUploadMatch
       ? Date.now() + PROMPT_VERIFY_POLL_TIMEOUT_MS
       : Date.now();
+    let requireMatchDeadlineExtended = initialVerifyState.requireUploadMatch;
     let finalCheck = null;
+    let finalRequireUploadMatch = initialVerifyState.requireUploadMatch;
     while (true) {
       assertNotAborted(signal);
+      const verifyState = getUploadState();
+      if (verifyState.uploadFailed) {
+        await throwIfUploadFailed({ clearAttachments: true });
+      }
+      if (!requireMatchDeadlineExtended && verifyState.requireUploadMatch) {
+        verifyDeadline = Date.now() + PROMPT_VERIFY_POLL_TIMEOUT_MS;
+        requireMatchDeadlineExtended = true;
+      }
+      finalRequireUploadMatch = verifyState.requireUploadMatch;
       const promptSnapshot = await snapshotPromptBoxImages(page, projectId);
-      const afterPromptImgs = requireUploadMatch
+      const afterPromptImgs = verifyState.requireUploadMatch
         ? await identifyImagesFromGallery(page, promptSnapshot, rpcUrlToMediaIds)
         : promptSnapshot;
-      if (!requireUploadMatch && afterPromptImgs.length <= beforePromptImgs.length) {
+      if (!verifyState.requireUploadMatch && afterPromptImgs.length <= beforePromptImgs.length) {
         finalCheck = null;
         break;
       }
@@ -2187,10 +2433,12 @@ async function uploadSingleFileViaTrigger(
         beforeAssetKeys,
         hasPreUploadSnapshot,
         expectedIsDedup,
-        ...uploadIdentity,
+        requireUploadMatch: verifyState.requireUploadMatch,
+        uploadedMediaIds: verifyState.uploadedMediaIds,
+        uploadedUrlKeys: verifyState.uploadedUrlKeys,
         expectedAssetKey: picked?.normalizedKey || picked?.src || "",
       });
-      if (finalCheck.ok || !requireUploadMatch) {
+      if (finalCheck.ok || !verifyState.requireUploadMatch) {
         break;
       }
       const boundKey = String(
@@ -2208,11 +2456,13 @@ async function uploadSingleFileViaTrigger(
       await page.waitForTimeout(PROMPT_VERIFY_POLL_INTERVAL_MS);
     }
 
-    if (finalCheck && !finalCheck.ok && (requireUploadMatch || finalCheck.reason === "stale_historical_asset")) {
+    assertNotAborted(signal);
+    await throwIfUploadFailed({ clearAttachments: true });
+    if (finalCheck && !finalCheck.ok && (finalRequireUploadMatch || finalCheck.reason === "stale_historical_asset")) {
       await clearStalePromptAttachments(page);
       throw new FlowBrowserError(
         "REFERENCE_ERROR",
-        requireUploadMatch
+        finalRequireUploadMatch
           ? `无法确认提示框中绑定的是本次上传的参考图，已中止提交以防串图: ${path.basename(filePath)}`
           : `检测到提示框误绑定了历史素材而非本次上传的参考图，已中止提交以防串图: ${path.basename(filePath)}`
       );
